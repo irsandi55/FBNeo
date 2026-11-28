@@ -45,6 +45,10 @@ jobs:
           git clone --depth 1 --recurse-submodules https://github.com/irsandi55/LibretroDroid.git third_party/LibretroDroid
           git -C third_party/LibretroDroid submodule update --init --recursive
 
+          # The frontend headers use std::function but do not include its header.
+          sed -i '/#include <array>/i #include <functional>' third_party/LibretroDroid/libretrodroid/src/main/cpp/rumble.h
+          sed -i '/#include "unordered_map"/i #include <functional>' third_party/LibretroDroid/libretrodroid/src/main/cpp/utils/javautils.h
+
       - name: Download FBNeo Android cores
         shell: bash
         run: |
