@@ -15,6 +15,7 @@ import android.content.res.Configuration
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.InputDevice
@@ -34,7 +35,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.documentfile.provider.DocumentFile
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
@@ -43,8 +43,9 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
-private const val MAX_SCAN_DEPTH = 12
-private const val MAX_SCAN_ARCHIVES = 5000
+private const val MAX_SCAN_DEPTH = 10
+private const val MAX_SCAN_ARCHIVES = 1000
+private const val MAX_SCAN_DOCUMENTS = 20000
 private val BIOS_ARCHIVES = setOf(
     "pgm.zip", "neogeo.zip", "skns.zip", "decocass.zip", "bubsys.zip",
     "cchip.zip", "isgsm.zip", "midssio.zip", "msx.zip", "namcoc69.zip",
@@ -99,15 +100,20 @@ class MainActivity : AppCompatActivity() {
 
     private val romFolderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
+            var persisted = false
             try {
                 contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
+                persisted = true
             } catch (_: SecurityException) {
-                // The folder can still be scanned during this activity session.
+                // The selected folder remains usable for this scan session.
             }
-            controlPreferences.edit().putString("last_rom_folder", uri.toString()).apply()
+            controlPreferences.edit().apply {
+                if (persisted) putString("last_rom_folder", uri.toString())
+                else remove("last_rom_folder")
+            }
             scanRomFolder(uri)
         }
     }
@@ -137,7 +143,6 @@ class MainActivity : AppCompatActivity() {
         romDirectory
         buildScreen()
         refreshRomList()
-        rescanLastRomFolder()
     }
 
     private fun buildScreen() {
@@ -401,22 +406,6 @@ class MainActivity : AppCompatActivity() {
         return name.lowercase(Locale.ROOT) in BIOS_ARCHIVES
     }
 
-    private fun collectRomArchives(
-        directory: DocumentFile,
-        depth: Int,
-        output: MutableList<DocumentFile>
-    ) {
-        if (depth > MAX_SCAN_DEPTH || output.size >= MAX_SCAN_ARCHIVES) return
-        directory.listFiles().forEach { child ->
-            if (output.size >= MAX_SCAN_ARCHIVES) return
-            when {
-                child.isDirectory -> collectRomArchives(child, depth + 1, output)
-                child.isFile && child.name != null && isSupportedRomArchive(child.name!!) ->
-                    output.add(child)
-            }
-        }
-    }
-
     private fun findImportedRom(fileName: String, expectedSize: Long): File? {
         val direct = File(romDirectory, fileName)
         if (direct.isFile && (expectedSize <= 0L || direct.length() == expectedSize)) {
@@ -476,52 +465,119 @@ class MainActivity : AppCompatActivity() {
             var skipped = 0
             var failed = 0
             var found = 0
+            var visited = 0
             var truncated = false
 
             try {
-                val root = DocumentFile.fromTreeUri(applicationContext, treeUri)
-                    ?: throw IllegalStateException("Folder tidak dapat dibuka")
-                val archives = mutableListOf<DocumentFile>()
-                collectRomArchives(root, 0, archives)
-                found = archives.size
-                truncated = archives.size >= MAX_SCAN_ARCHIVES
+                val directoryIds = java.util.ArrayDeque<Pair<String, Int>>()
+                directoryIds.addLast(Pair(DocumentsContract.getTreeDocumentId(treeUri), 0))
 
-                archives.forEach { document ->
-                    try {
-                        val documentName = document.name ?: return@forEach
-                        val safeName = documentName
-                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                            .trim('.', '_')
-                            .ifBlank { "game.zip" }
-                        val size = document.length()
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE
+                )
 
-                        if (isBiosArchive(safeName)) {
-                            val biosFolder = File(filesDir, "system/fbneo").apply { mkdirs() }
-                            val destination = File(biosFolder, safeName.lowercase(Locale.ROOT))
-                            if (destination.isFile && (size <= 0L || destination.length() == size)) {
-                                skipped++
-                            } else {
-                                copyUriToFile(document.uri, destination, overwrite = true)
-                                biosInstalled++
-                            }
-                        } else {
-                            if (findImportedRom(safeName, size) != null) {
-                                skipped++
-                            } else {
-                                val destination = uniqueRomFile(safeName)
-                                if (copyUriToFile(document.uri, destination, overwrite = false)) {
-                                    imported++
-                                } else {
-                                    skipped++
+                while (directoryIds.isNotEmpty() &&
+                    visited < MAX_SCAN_DOCUMENTS &&
+                    found < MAX_SCAN_ARCHIVES
+                ) {
+                    val (parentId, depth) = directoryIds.removeLast()
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        treeUri,
+                        parentId
+                    )
+                    val cursor = contentResolver.query(
+                        childrenUri,
+                        projection,
+                        null,
+                        null,
+                        null
+                    ) ?: throw IllegalStateException("Penyedia folder tidak mengembalikan daftar file")
+
+                    cursor.use { rows ->
+                        val idColumn = rows.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_DOCUMENT_ID
+                        )
+                        val nameColumn = rows.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                        )
+                        val mimeColumn = rows.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_MIME_TYPE
+                        )
+                        val sizeColumn = rows.getColumnIndexOrThrow(
+                            DocumentsContract.Document.COLUMN_SIZE
+                        )
+
+                        while (rows.moveToNext()) {
+                            if (visited >= MAX_SCAN_DOCUMENTS || found >= MAX_SCAN_ARCHIVES) break
+                            visited++
+
+                            val documentId = rows.getString(idColumn) ?: continue
+                            val documentName = rows.getString(nameColumn) ?: continue
+                            val mimeType = rows.getString(mimeColumn) ?: ""
+                            val size = if (rows.isNull(sizeColumn)) -1L else rows.getLong(sizeColumn)
+
+                            if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                if (depth < MAX_SCAN_DEPTH) {
+                                    directoryIds.addLast(Pair(documentId, depth + 1))
                                 }
+                                continue
+                            }
+
+                            if (!isSupportedRomArchive(documentName)) continue
+                            found++
+
+                            try {
+                                val safeName = documentName
+                                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    .trim('.', '_')
+                                    .ifBlank { "game.zip" }
+                                val documentUri = DocumentsContract.buildDocumentUriUsingTree(
+                                    treeUri,
+                                    documentId
+                                )
+
+                                if (isBiosArchive(safeName)) {
+                                    val biosFolder = File(filesDir, "system/fbneo").apply { mkdirs() }
+                                    val destination = File(
+                                        biosFolder,
+                                        safeName.lowercase(Locale.ROOT)
+                                    )
+                                    if (destination.isFile &&
+                                        (size <= 0L || destination.length() == size)
+                                    ) {
+                                        skipped++
+                                    } else {
+                                        copyUriToFile(documentUri, destination, overwrite = true)
+                                        biosInstalled++
+                                    }
+                                } else {
+                                    if (findImportedRom(safeName, size) != null) {
+                                        skipped++
+                                    } else {
+                                        val destination = uniqueRomFile(safeName)
+                                        if (copyUriToFile(documentUri, destination, overwrite = false)) {
+                                            imported++
+                                        } else {
+                                            skipped++
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                failed++
                             }
                         }
-                    } catch (_: Exception) {
-                        failed++
                     }
                 }
-            } catch (_: Exception) {
+
+                truncated = directoryIds.isNotEmpty() ||
+                    visited >= MAX_SCAN_DOCUMENTS ||
+                    found >= MAX_SCAN_ARCHIVES
+            } catch (error: Exception) {
                 failed++
+                android.util.Log.e("FBNeoScan", "Pemindaian folder gagal", error)
             }
 
             runOnUiThread {
@@ -530,7 +586,7 @@ class MainActivity : AppCompatActivity() {
                 val summary = "Ditemukan " + found + " arsip. Ditambahkan: " + imported +
                     ", BIOS: " + biosInstalled + ", dilewati: " + skipped + ", gagal: " + failed + "."
                 homeStatus.text = if (truncated) {
-                    summary + " Batas pemindaian tercapai; pilih folder yang lebih kecil."
+                    summary + " Batas aman pemindaian tercapai; pilih folder yang lebih khusus."
                 } else {
                     summary
                 }
