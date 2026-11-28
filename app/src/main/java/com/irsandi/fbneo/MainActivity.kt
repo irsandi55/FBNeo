@@ -1570,11 +1570,18 @@ class MainActivity : AppCompatActivity() {
         else -> "Otomatis"
     }
 
-    private fun shaderLabel(): String = when (shaderMode) {
-        "crt" -> "CRT"
-        "lcd" -> "LCD"
-        "sharp" -> "Tajam"
-        else -> "Normal"
+    private fun shaderLabel(): String {
+        val label = when (shaderMode) {
+            "crt" -> "CRT"
+            "lcd" -> "LCD"
+            "sharp" -> "Tajam"
+            else -> "Normal"
+        }
+        return if (performancePreset == "lite" && shaderMode != "normal") {
+            "$label (nonaktif di Mode Ringan)"
+        } else {
+            label
+        }
     }
 
     private fun showAlignmentDialog() {
