@@ -936,7 +936,7 @@ class MainActivity : AppCompatActivity() {
             savesDirectory = savesDir.absolutePath
             shader = currentShaderConfig()
             viewportAlignment = this@MainActivity.viewportAlignment
-            variables = performanceVariables()
+            variables = performanceVariables(romFile)
             preferLowLatencyAudio = performancePreset != "lite"
             skipDuplicateFrames = true
         }
@@ -1410,10 +1410,15 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
         content.addView(makeText(
-            if (performancePreset == "lite") {
-                "Mode ringan mengurangi beban render dan audio. Gerakan bisa sedikit kurang halus."
-            } else {
-                "Mode standar mempertahankan render dan interpolasi audio bawaan."
+            when {
+                isMuchiMuchiPork() && performancePreset == "lite" ->
+                    "Profil CV1000 untuk Muchi Muchi Pork! aktif: blitter multi-thread, speed-hack timer, dan sinkronisasi sebelum gambar."
+                isMuchiMuchiPork() ->
+                    "Mode Standar memakai pengaturan CV1000 bawaan untuk game ini."
+                performancePreset == "lite" ->
+                    "Mode ringan mengurangi beban render dan audio. Gerakan bisa sedikit kurang halus."
+                else ->
+                    "Mode standar mempertahankan render dan interpolasi audio bawaan."
             },
             11f,
             Color.rgb(151, 164, 175)
@@ -1669,8 +1674,17 @@ class MainActivity : AppCompatActivity() {
     private fun performancePresetLabel(): String =
         if (performancePreset == "lite") "Mode Ringan" else "Standar"
 
-    private fun performanceVariables(): Array<Variable> {
-        return if (performancePreset == "lite") {
+    private fun isMuchiMuchiPork(romFile: File? = currentRom): Boolean {
+        val fileName = romFile?.nameWithoutExtension
+            ?.lowercase(Locale.ROOT)
+            ?: return false
+        val compactName = fileName.filter { it.isLetterOrDigit() }
+        return fileName.startsWith("mmpork") ||
+            compactName.startsWith("muchimuchipork")
+    }
+
+    private fun performanceVariables(romFile: File? = currentRom): Array<Variable> {
+        val baseVariables = if (performancePreset == "lite") {
             arrayOf(
                 Variable("fbneo-frameskip-type", "Fixed"),
                 Variable("fbneo-fixed-frameskip", "1"),
@@ -1687,6 +1701,24 @@ class MainActivity : AppCompatActivity() {
                 Variable("fbneo-fm-interpolation", "4-point 3rd order")
             )
         }
+
+        if (!isMuchiMuchiPork(romFile)) return baseVariables
+
+        // CV1000-specific options are enabled only in Lite mode and restored in Standard mode.
+        val cv1000Variables = if (performancePreset == "lite") {
+            arrayOf(
+                Variable("fbneo-dipswitch-mmpork-Thread_Blitter", "On"),
+                Variable("fbneo-dipswitch-mmpork-Speed_Hacks", "On"),
+                Variable("fbneo-dipswitch-mmpork-Thread_Sync", "Before Draw")
+            )
+        } else {
+            arrayOf(
+                Variable("fbneo-dipswitch-mmpork-Thread_Blitter", "Off"),
+                Variable("fbneo-dipswitch-mmpork-Speed_Hacks", "Off"),
+                Variable("fbneo-dipswitch-mmpork-Thread_Sync", "Before Exec")
+            )
+        }
+        return baseVariables + cv1000Variables
     }
 
     private fun showPerformanceDialog() {
@@ -1701,7 +1733,14 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "Mode Ringan memakai fixed frameskip 1 dari 2 frame, " +
                     "menurunkan samplerate ke 44,1 kHz, mematikan interpolasi audio " +
-                    "dan filter shader. Sebagian animasi dapat terlihat lebih tersendat."
+                    "dan filter shader. Sebagian animasi dapat terlihat lebih tersendat." +
+                    if (isMuchiMuchiPork()) {
+                        " Untuk Muchi Muchi Pork!, profil ini juga mengaktifkan blitter multi-thread, " +
+                            "speed-hack timer, dan sinkronisasi sebelum gambar. Jika hasilnya kurang stabil, " +
+                            "pilih Mode Standar untuk mengembalikan nilai bawaan CV1000."
+                    } else {
+                        ""
+                    }
             )
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 performancePreset = if (which == 1) "lite" else "standard"
