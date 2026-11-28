@@ -573,7 +573,7 @@ class MainActivity : AppCompatActivity() {
         joystickPanel.addView(joystick, FrameLayout.LayoutParams(
             dp(136), dp(136), Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ).apply { topMargin = dp(21) })
-        addDragHandle(joystickPanel, "JOYSTICK")
+        addDragHandle(joystickPanel, "JOYSTICK", "joystick")
         addControlPanel(
             overlay,
             "joystick",
@@ -628,7 +628,7 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ).apply { topMargin = dp(22) })
-        addDragHandle(facePanel, "TOMBOL")
+        addDragHandle(facePanel, "TOMBOL", "actions")
         addControlPanel(
             overlay,
             "actions",
@@ -661,7 +661,7 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply { bottomMargin = dp(3) })
-        addDragHandle(utilityPanel, "COIN / START")
+        addDragHandle(utilityPanel, "COIN / START", "system")
         addControlPanel(
             overlay,
             "system",
@@ -685,7 +685,7 @@ class MainActivity : AppCompatActivity() {
         return view
     }
 
-    private fun addDragHandle(panel: FrameLayout, description: String) {
+    private fun addDragHandle(panel: FrameLayout, description: String, storageKey: String) {
         val handle = TextView(this).apply {
             text = "MOVE"
             textSize = 8f
@@ -706,20 +706,7 @@ class MainActivity : AppCompatActivity() {
         panel.addView(handle, FrameLayout.LayoutParams(dp(42), dp(19), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(1)
         })
-        handle.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    handle.alpha = 0.72f
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    handle.alpha = 1.0f
-                    true
-                }
-                else -> true
-            }
-        }
-        makePanelDraggable(panel, description.lowercase(Locale.ROOT).replace(" ", "_").replace("/", "_"))
+        makePanelDraggable(panel, storageKey)
     }
 
     private fun addControlPanel(
@@ -745,11 +732,14 @@ class MainActivity : AppCompatActivity() {
         var startTranslationX = 0f
         var startTranslationY = 0f
         panel.tag = key
-        val handle = (panel as? FrameLayout)?.getChildAt(0) ?: return
-        handle.setOnTouchListener { _, event ->
+        val handle = (panel as? FrameLayout)?.let { frame ->
+            if (frame.childCount > 0) frame.getChildAt(frame.childCount - 1) else null
+        } ?: return
+        handle.setOnTouchListener { handleView, event ->
             val overlay = controlOverlay ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    handleView.alpha = 0.72f
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startTranslationX = panel.translationX
@@ -770,6 +760,7 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handleView.alpha = 1.0f
                     val density = resources.displayMetrics.density
                     controlPreferences.edit()
                         .putFloat("pos_" + key + "_x", panel.translationX / density)
