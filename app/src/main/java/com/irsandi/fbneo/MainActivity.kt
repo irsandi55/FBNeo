@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -18,7 +20,6 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -26,6 +27,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.CheckBox
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +36,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
+import com.swordfish.libretrodroid.ViewportAlignment
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -48,10 +51,17 @@ class MainActivity : AppCompatActivity() {
 
     private var retroView: GLRetroView? = null
     private var currentRom: File? = null
-    private var stateOperationInProgress = false
 
     private var controlScale = 1.0f
     private var controlOpacity = 0.86f
+    private var displayZoom = 1.0f
+    private var displayOffsetX = 0.0f
+    private var displayOffsetY = 0.0f
+    private var fillScreen = false
+    private var fullscreenMode = true
+    private var orientationMode = "auto"
+    private var shaderMode = "normal"
+    private var viewportAlignment = ViewportAlignment.TOP
     private var controlOverlay: FrameLayout? = null
     private val controlPanels = mutableMapOf<String, View>()
     private val virtualButtons = mutableMapOf<String, ArcadeButtonView>()
@@ -69,9 +79,6 @@ class MainActivity : AppCompatActivity() {
     private val romDirectory: File
         get() = File(filesDir, "roms").apply { mkdirs() }
 
-    private val stateDirectory: File
-        get() = File(filesDir, "states").apply { mkdirs() }
-
     private val romPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importRom(uri)
     }
@@ -80,6 +87,18 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         controlScale = controlPreferences.getFloat("scale", 1.0f).coerceIn(0.75f, 1.25f)
         controlOpacity = controlPreferences.getFloat("opacity", 0.86f).coerceIn(0.35f, 1.0f)
+        displayZoom = controlPreferences.getFloat("video_zoom", 1.0f).coerceIn(0.75f, 1.75f)
+        displayOffsetX = controlPreferences.getFloat("video_x", 0.0f).coerceIn(-0.30f, 0.30f)
+        displayOffsetY = controlPreferences.getFloat("video_y", 0.0f).coerceIn(-0.30f, 0.30f)
+        fillScreen = controlPreferences.getBoolean("video_fill", false)
+        fullscreenMode = controlPreferences.getBoolean("fullscreen", true)
+        orientationMode = controlPreferences.getString("orientation", "auto") ?: "auto"
+        shaderMode = controlPreferences.getString("shader", "normal") ?: "normal"
+        viewportAlignment = when (controlPreferences.getString("video_alignment", "top")) {
+            "center" -> ViewportAlignment.CENTER
+            "bottom" -> ViewportAlignment.BOTTOM
+            else -> ViewportAlignment.TOP
+        }
         buttonMapping.keys.toList().forEach { label ->
             buttonMapping[label] = controlPreferences.getInt(
                 "map_" + label,
@@ -87,7 +106,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
         romDirectory
-        stateDirectory
         buildScreen()
         refreshRomList()
     }
@@ -222,16 +240,6 @@ class MainActivity : AppCompatActivity() {
             "Pengaturan kontrol"
         ) { showControlSettings() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
             setMargins(dp(1), 0, dp(2), 0)
-        })
-        toolbar.addView(makeCompactButton("Simpan", android.R.drawable.ic_menu_save) {
-            chooseStateSlot(true)
-        }, LinearLayout.LayoutParams(dp(78), dp(40)).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        })
-        toolbar.addView(makeCompactButton("Muat", android.R.drawable.ic_menu_upload) {
-            chooseStateSlot(false)
-        }, LinearLayout.LayoutParams(dp(70), dp(40)).apply {
-            setMargins(dp(2), 0, dp(1), 0)
         })
         screen.addView(toolbar)
 
@@ -407,7 +415,8 @@ class MainActivity : AppCompatActivity() {
             gameFilePath = romFile.absolutePath
             systemDirectory = systemDir.absolutePath
             savesDirectory = savesDir.absolutePath
-            shader = ShaderConfig.Default
+            shader = currentShaderConfig()
+            viewportAlignment = this@MainActivity.viewportAlignment
             preferLowLatencyAudio = true
         }
 
@@ -432,6 +441,9 @@ class MainActivity : AppCompatActivity() {
         homeScreen.visibility = View.GONE
         gameScreen.visibility = View.VISIBLE
         lifecycle.addObserver(view)
+        setGameFullscreen(fullscreenMode)
+        applyOrientationMode()
+        gameContainer.post { applyVideoViewport() }
         view.requestFocus()
     }
 
@@ -452,6 +464,8 @@ class MainActivity : AppCompatActivity() {
         }
         activeExternalAxisKeys.clear()
         gameContainer.removeAllViews()
+        setGameFullscreen(false)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         controlOverlay = null
         controlPanels.clear()
         virtualButtons.clear()
@@ -461,101 +475,6 @@ class MainActivity : AppCompatActivity() {
             homeScreen.visibility = View.VISIBLE
             refreshRomList()
         }
-    }
-
-    private fun chooseStateSlot(save: Boolean) {
-        if (retroView == null || currentRom == null) {
-            Toast.makeText(this, "Belum ada game yang berjalan.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val slots = arrayOf("Slot 1", "Slot 2", "Slot 3")
-        AlertDialog.Builder(this)
-            .setTitle(if (save) "Simpan state" else "Muat state")
-            .setItems(slots) { _, index ->
-                if (save) saveState(index + 1) else loadState(index + 1)
-            }
-            .setNegativeButton("Batal", null)
-            .show()
-    }
-
-    private fun stateFile(slot: Int): File {
-        val name = currentRom?.nameWithoutExtension
-            ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            ?.ifBlank { "game" } ?: "game"
-        return File(stateDirectory, "$name.slot$slot.state")
-    }
-
-    private fun saveState(slot: Int) {
-        val view = retroView ?: return
-        if (stateOperationInProgress) return
-        val destination = stateFile(slot)
-        val temporary = File(stateDirectory, "${destination.name}.tmp")
-        stateOperationInProgress = true
-        Toast.makeText(this, "Menyimpan state...", Toast.LENGTH_SHORT).show()
-
-        Thread {
-            val message = try {
-                temporary.delete()
-                val saved = view.serializeStateToFile(temporary.absolutePath)
-                if (!saved || !temporary.isFile || temporary.length() == 0L) {
-                    throw IllegalStateException(
-                        "FBNeo tidak berhasil menulis state. Periksa log native untuk detail."
-                    )
-                }
-
-                if (!temporary.renameTo(destination)) {
-                    temporary.copyTo(destination, overwrite = true)
-                    temporary.delete()
-                }
-                "State berhasil disimpan ke Slot $slot."
-            } catch (error: Throwable) {
-                temporary.delete()
-                "Gagal menyimpan state: ${error.message ?: error.javaClass.simpleName}"
-            }
-
-            runOnUiThread {
-                stateOperationInProgress = false
-                if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
-    }
-
-    private fun loadState(slot: Int) {
-        val view = retroView ?: return
-        if (stateOperationInProgress) return
-        val file = stateFile(slot)
-        if (!file.isFile || file.length() == 0L) {
-            Toast.makeText(this, "Slot $slot belum memiliki state.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (file.length() > 128L * 1024L * 1024L) {
-            Toast.makeText(this, "File state terlalu besar dan ditolak.", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        stateOperationInProgress = true
-        Toast.makeText(this, "Memuat state...", Toast.LENGTH_SHORT).show()
-        Thread {
-            val message = try {
-                val loaded = view.unserializeStateFromFile(file.absolutePath)
-                if (loaded) {
-                    "State Slot $slot berhasil dimuat."
-                } else {
-                    "Core menolak state ini. Game tetap berjalan."
-                }
-            } catch (error: Throwable) {
-                "Gagal memuat state: ${error.message ?: error.javaClass.simpleName}"
-            }
-
-            runOnUiThread {
-                stateOperationInProgress = false
-                if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
     }
 
     private fun buildControls(): FrameLayout {
@@ -578,9 +497,9 @@ class MainActivity : AppCompatActivity() {
             overlay,
             "joystick",
             joystickPanel,
-            FrameLayout.LayoutParams(dp(152), dp(162), Gravity.BOTTOM or Gravity.START).apply {
+            FrameLayout.LayoutParams(dp(152), dp(162), Gravity.TOP or Gravity.START).apply {
                 leftMargin = dp(8)
-                bottomMargin = dp(8)
+                topMargin = dp(8)
             }
         )
 
@@ -633,9 +552,9 @@ class MainActivity : AppCompatActivity() {
             overlay,
             "actions",
             facePanel,
-            FrameLayout.LayoutParams(dp(116), dp(132), Gravity.BOTTOM or Gravity.END).apply {
+            FrameLayout.LayoutParams(dp(116), dp(132), Gravity.TOP or Gravity.END).apply {
                 rightMargin = dp(8)
-                bottomMargin = dp(8)
+                topMargin = dp(8)
             }
         )
 
@@ -784,56 +703,120 @@ class MainActivity : AppCompatActivity() {
     private fun showControlSettings() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(4))
+            setPadding(dp(18), dp(8), dp(18), dp(8))
         }
-        val sizeLabel = TextView(this).apply {
+        val fullscreenCheck = CheckBox(this).apply {
+            text = "Layar penuh (sembunyikan bilah sistem)"
             setTextColor(Color.WHITE)
-            textSize = 14f
+            isChecked = fullscreenMode
         }
-        val sizeSeek = SeekBar(this).apply {
-            max = 50
-            progress = ((controlScale - 0.75f) * 100f).toInt().coerceIn(0, 50)
+        fullscreenCheck.setOnCheckedChangeListener { _, checked ->
+            fullscreenMode = checked
+            controlPreferences.edit().putBoolean("fullscreen", checked).apply()
+            setGameFullscreen(checked)
         }
-        val opacityLabel = TextView(this).apply {
+
+        val fillCheck = CheckBox(this).apply {
+            text = "Isi layar (potong tepi gambar, patokan 4:3)"
             setTextColor(Color.WHITE)
-            textSize = 14f
+            isChecked = fillScreen
         }
-        val opacitySeek = SeekBar(this).apply {
-            max = 65
-            progress = ((controlOpacity - 0.35f) * 100f).toInt().coerceIn(0, 65)
+        fillCheck.setOnCheckedChangeListener { _, checked ->
+            fillScreen = checked
+            controlPreferences.edit().putBoolean("video_fill", checked).apply()
+            applyVideoViewport()
         }
-        fun updateLabels() {
-            sizeLabel.text = "Ukuran kontrol: " + (controlScale * 100f).toInt() + "%"
-            opacityLabel.text = "Transparansi kontrol: " + (controlOpacity * 100f).toInt() + "%"
+
+        val zoomLabel = makeText("", 13f, Color.WHITE)
+        val zoomSeek = SeekBar(this).apply {
+            max = 100
+            progress = ((displayZoom - 0.75f) * 100f).toInt().coerceIn(0, 100)
         }
-        updateLabels()
-        sizeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        val xLabel = makeText("", 13f, Color.WHITE)
+        val xSeek = SeekBar(this).apply {
+            max = 60
+            progress = ((displayOffsetX + 0.30f) * 100f).toInt().coerceIn(0, 60)
+        }
+        val yLabel = makeText("", 13f, Color.WHITE)
+        val ySeek = SeekBar(this).apply {
+            max = 60
+            progress = ((displayOffsetY + 0.30f) * 100f).toInt().coerceIn(0, 60)
+        }
+
+        fun updateDisplayLabels() {
+            zoomLabel.text = "Zoom gambar: " + (displayZoom * 100f).toInt() + "%"
+            xLabel.text = "Posisi horizontal: " + (displayOffsetX * 100f).toInt() + "%"
+            yLabel.text = "Posisi vertikal: " + (displayOffsetY * 100f).toInt() + "%"
+        }
+        updateDisplayLabels()
+
+        zoomSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                controlScale = 0.75f + progress / 100f
-                updateLabels()
-                applyControlAppearance()
-                controlPreferences.edit().putFloat("scale", controlScale).apply()
+                displayZoom = 0.75f + progress / 100f
+                updateDisplayLabels()
+                controlPreferences.edit().putFloat("video_zoom", displayZoom).apply()
+                applyVideoViewport()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        xSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                controlOpacity = 0.35f + progress / 100f
-                updateLabels()
-                applyControlAppearance()
-                controlPreferences.edit().putFloat("opacity", controlOpacity).apply()
+                displayOffsetX = progress / 100f - 0.30f
+                updateDisplayLabels()
+                controlPreferences.edit().putFloat("video_x", displayOffsetX).apply()
+                applyVideoViewport()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        content.addView(sizeLabel)
-        content.addView(sizeSeek)
-        content.addView(opacityLabel, LinearLayout.LayoutParams(
+        ySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                displayOffsetY = progress / 100f - 0.30f
+                updateDisplayLabels()
+                controlPreferences.edit().putFloat("video_y", displayOffsetY).apply()
+                applyVideoViewport()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        content.addView(fullscreenCheck)
+        content.addView(fillCheck)
+        content.addView(makeText("PENGATURAN GAMBAR", 11f, Color.rgb(105, 190, 181), true).apply {
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        content.addView(zoomLabel)
+        content.addView(zoomSeek)
+        content.addView(xLabel)
+        content.addView(xSeek)
+        content.addView(yLabel)
+        content.addView(ySeek)
+
+        content.addView(makeActionButton(
+            "Perataan gambar: " + alignmentLabel(),
+            android.R.drawable.ic_menu_sort_by_size,
+            false
+        ) { showAlignmentDialog() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
-        content.addView(opacitySeek)
+        ).apply { topMargin = dp(10) })
+        content.addView(makeActionButton(
+            "Orientasi: " + orientationLabel(),
+            android.R.drawable.ic_menu_rotate,
+            false
+        ) { showOrientationDialog() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        content.addView(makeActionButton(
+            "Filter gambar: " + shaderLabel(),
+            android.R.drawable.ic_menu_gallery,
+            false
+        ) { showShaderDialog() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
         content.addView(makeActionButton(
             "Pemetaan tombol",
             android.R.drawable.ic_menu_preferences,
@@ -841,15 +824,183 @@ class MainActivity : AppCompatActivity() {
         ) { showButtonMappingDialog() }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(14) })
+        ).apply { topMargin = dp(6) })
 
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(content)
+        }
         AlertDialog.Builder(this)
-            .setTitle("Pengaturan kontrol")
-            .setView(content)
-            .setNeutralButton("Reset posisi") { _, _ -> resetControlPositions() }
-            .setNegativeButton("Tutup", null)
-            .setPositiveButton("Selesai", null)
+            .setTitle("Pengaturan emulator")
+            .setView(scroll)
+            .setNeutralButton("Reset gambar") { _, _ -> resetVideoSettings() }
+            .setNegativeButton("Reset kontrol") { _, _ -> resetControlPositionsAndSize() }
+            .setPositiveButton("Tutup", null)
             .show()
+    }
+
+    private fun applyVideoViewport() {
+        val view = retroView ?: return
+        val width = gameContainer.width
+        val height = gameContainer.height
+        if (width <= 0 || height <= 0) return
+
+        val screenAspect = width.toFloat() / height.toFloat()
+        var viewportWidth = 1.0f
+        var viewportHeight = 1.0f
+        if (fillScreen) {
+            val arcadeAspect = 4.0f / 3.0f
+            if (screenAspect > arcadeAspect) {
+                viewportHeight = screenAspect / arcadeAspect
+            } else {
+                viewportWidth = arcadeAspect / screenAspect
+            }
+        }
+
+        viewportWidth *= displayZoom
+        viewportHeight *= displayZoom
+        val left = (1.0f - viewportWidth) / 2.0f + displayOffsetX
+        val top = (1.0f - viewportHeight) / 2.0f + displayOffsetY
+        view.viewport = RectF(left, top, left + viewportWidth, top + viewportHeight)
+        view.viewportAlignment = viewportAlignment
+    }
+
+    private fun resetVideoSettings() {
+        displayZoom = 1.0f
+        displayOffsetX = 0.0f
+        displayOffsetY = 0.0f
+        fillScreen = false
+        viewportAlignment = ViewportAlignment.TOP
+        controlPreferences.edit()
+            .putFloat("video_zoom", displayZoom)
+            .putFloat("video_x", displayOffsetX)
+            .putFloat("video_y", displayOffsetY)
+            .putBoolean("video_fill", fillScreen)
+            .putString("video_alignment", "top")
+            .apply()
+        applyVideoViewport()
+        Toast.makeText(this, "Pengaturan gambar dikembalikan.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun setGameFullscreen(enabled: Boolean) {
+        val flags = if (enabled) {
+            (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
+        } else {
+            View.SYSTEM_UI_FLAG_VISIBLE
+        }
+        window.decorView.systemUiVisibility = flags
+    }
+
+    private fun applyOrientationMode() {
+        requestedOrientation = when (orientationMode) {
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun currentShaderConfig(): ShaderConfig {
+        return when (shaderMode) {
+            "crt" -> ShaderConfig.CRT
+            "lcd" -> ShaderConfig.LCD
+            "sharp" -> ShaderConfig.Sharp
+            else -> ShaderConfig.Default
+        }
+    }
+
+    private fun alignmentLabel(): String = when (viewportAlignment) {
+        ViewportAlignment.TOP -> "Atas"
+        ViewportAlignment.BOTTOM -> "Bawah"
+        else -> "Tengah"
+    }
+
+    private fun orientationLabel(): String = when (orientationMode) {
+        "landscape" -> "Lanskap"
+        "portrait" -> "Potret"
+        else -> "Otomatis"
+    }
+
+    private fun shaderLabel(): String = when (shaderMode) {
+        "crt" -> "CRT"
+        "lcd" -> "LCD"
+        "sharp" -> "Tajam"
+        else -> "Normal"
+    }
+
+    private fun showAlignmentDialog() {
+        val labels = arrayOf("Atas", "Tengah", "Bawah")
+        val values = arrayOf(
+            ViewportAlignment.TOP,
+            ViewportAlignment.CENTER,
+            ViewportAlignment.BOTTOM
+        )
+        val selected = values.indexOf(viewportAlignment).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Perataan gambar")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                viewportAlignment = values[which]
+                val value = when (viewportAlignment) {
+                    ViewportAlignment.TOP -> "top"
+                    ViewportAlignment.BOTTOM -> "bottom"
+                    else -> "center"
+                }
+                controlPreferences.edit().putString("video_alignment", value).apply()
+                applyVideoViewport()
+                dialog.dismiss()
+                showControlSettings()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showOrientationDialog() {
+        val labels = arrayOf("Otomatis", "Lanskap", "Potret")
+        val values = arrayOf("auto", "landscape", "portrait")
+        val selected = values.indexOf(orientationMode).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Orientasi layar")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                orientationMode = values[which]
+                controlPreferences.edit().putString("orientation", orientationMode).apply()
+                applyOrientationMode()
+                dialog.dismiss()
+                showControlSettings()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showShaderDialog() {
+        val labels = arrayOf("Normal", "CRT", "LCD", "Tajam")
+        val values = arrayOf("normal", "crt", "lcd", "sharp")
+        val selected = values.indexOf(shaderMode).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Filter gambar")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                shaderMode = values[which]
+                controlPreferences.edit().putString("shader", shaderMode).apply()
+                retroView?.shader = currentShaderConfig()
+                dialog.dismiss()
+                showControlSettings()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun resetControlPositionsAndSize() {
+        controlScale = 1.0f
+        controlOpacity = 0.86f
+        controlPreferences.edit()
+            .putFloat("scale", controlScale)
+            .putFloat("opacity", controlOpacity)
+            .apply()
+        resetControlPositions()
+        applyControlAppearance()
     }
 
     private fun resetControlPositions() {
@@ -1378,26 +1529,6 @@ class MainActivity : AppCompatActivity() {
         return button
     }
 
-    private fun makeCompactButton(label: String, iconRes: Int, onClick: () -> Unit): View {
-        val button = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = rounded(Color.rgb(39, 57, 66), 10)
-            isClickable = true
-            isFocusable = true
-        }
-        val icon = ImageView(this).apply {
-            setImageResource(iconRes)
-            setColorFilter(Color.rgb(164, 224, 211))
-        }
-        button.addView(icon, LinearLayout.LayoutParams(dp(17), dp(17)))
-        val text = makeText(label, 10f, Color.WHITE, true)
-        text.setPadding(dp(4), 0, 0, 0)
-        button.addView(text)
-        button.setOnClickListener { onClick() }
-        return button
-    }
-
     private fun makeIconButton(
         iconRes: Int,
         description: String,
@@ -1421,7 +1552,7 @@ class MainActivity : AppCompatActivity() {
                 .setMessage(
                     "Emulator arcade berbasis FBNeo dan LibretroDroid. " +
                         "Tambahkan ROM milik Anda sendiri dari penyimpanan perangkat. " +
-                        "Save state tersedia dalam tiga slot untuk setiap game."
+                        "Kontrol, posisi gambar, layar penuh, orientasi, dan filter dapat diatur."
                 )
                 .setPositiveButton("Tutup", null)
                 .show()
@@ -1539,6 +1670,18 @@ class MainActivity : AppCompatActivity() {
             return true
         }
         return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        gameContainer.post { applyVideoViewport() }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && retroView != null && fullscreenMode) {
+            setGameFullscreen(true)
+        }
     }
 
     @Suppress("DEPRECATION")
