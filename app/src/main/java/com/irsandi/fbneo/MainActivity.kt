@@ -612,6 +612,13 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun cheatPreferenceKey(optionKey: String): String {
+        val gameId = currentRom?.nameWithoutExtension
+            ?.lowercase(Locale.ROOT)
+            ?: "unknown"
+        return "cheat_option_" + gameId + "_" + optionKey
+    }
+
     private fun showCheatManager() {
         val view = retroView
         if (view == null) {
@@ -624,7 +631,7 @@ class MainActivity : AppCompatActivity() {
             val restored = allVariables.mapNotNull { variable ->
                 val key = variable.key ?: return@mapNotNull null
                 val description = variable.description.orEmpty()
-                val saved = controlPreferences.getString("cheat_option_" + key, null)
+                val saved = controlPreferences.getString(cheatPreferenceKey(key), null)
                     ?: return@mapNotNull null
                 val allowed = description.substringAfter(';', "")
                     .split('|')
@@ -714,7 +721,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         currentValue = selectedValue
                         controlPreferences.edit()
-                            .putString("cheat_option_" + key, selectedValue)
+                            .putString(cheatPreferenceKey(key), selectedValue)
                             .apply()
                     } catch (error: Exception) {
                         android.util.Log.e("FBNeoCheats", "Gagal mengubah opsi $key", error)
