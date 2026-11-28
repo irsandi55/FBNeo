@@ -245,7 +245,10 @@ class MainActivity : AppCompatActivity() {
             preferLowLatencyAudio = true
         }
 
-        val view = GLRetroView(this, data)
+        val view = GLRetroView(this, data).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
         retroView = view
         gameContainer.removeAllViews()
         gameContainer.addView(view, FrameLayout.LayoutParams(
@@ -253,6 +256,7 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
         lifecycle.addObserver(view)
+        view.requestFocus()
         statusText.text = "Memuat: ${romFile.name}"
     }
 
