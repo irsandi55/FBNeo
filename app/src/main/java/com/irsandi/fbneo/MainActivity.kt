@@ -76,6 +76,11 @@ class MainActivity : AppCompatActivity() {
     private var controlOpacity = 0.86f
     private var controlPreset = "standard"
     private var performancePreset = "lite"
+    private var frameSkipMode = "off"
+    private var lowColorMode = false
+    private var cv1000ThreadBlitter = false
+    private var cv1000SpeedHacks = false
+    private var cv1000SyncBeforeDraw = false
     private var displayZoom = 1.0f
     private var displayOffsetX = 0.0f
     private var displayOffsetY = 0.0f
@@ -135,6 +140,11 @@ class MainActivity : AppCompatActivity() {
         controlOpacity = controlPreferences.getFloat("opacity", 0.86f).coerceIn(0.35f, 1.0f)
         controlPreset = controlPreferences.getString("control_preset", "standard") ?: "standard"
         performancePreset = controlPreferences.getString("performance_preset", "lite") ?: "lite"
+        frameSkipMode = controlPreferences.getString("frameskip_mode", "off") ?: "off"
+        lowColorMode = controlPreferences.getBoolean("low_color_mode", false)
+        cv1000ThreadBlitter = controlPreferences.getBoolean("cv1000_thread_blitter", false)
+        cv1000SpeedHacks = controlPreferences.getBoolean("cv1000_speed_hacks", false)
+        cv1000SyncBeforeDraw = controlPreferences.getBoolean("cv1000_sync_before_draw", false)
         displayZoom = controlPreferences.getFloat("video_zoom", 1.0f).coerceIn(0.75f, 1.75f)
         displayOffsetX = controlPreferences.getFloat("video_x", 0.0f).coerceIn(-0.30f, 0.30f)
         displayOffsetY = controlPreferences.getFloat("video_y", 0.0f).coerceIn(-0.30f, 0.30f)
@@ -1410,19 +1420,87 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
         content.addView(makeText(
-            when {
-                isMuchiMuchiPork() && performancePreset == "lite" ->
-                    "Profil CV1000 untuk Muchi Muchi Pork! aktif: blitter multi-thread, speed-hack timer, dan sinkronisasi sebelum gambar."
-                isMuchiMuchiPork() ->
-                    "Mode Standar memakai pengaturan CV1000 bawaan untuk game ini."
-                performancePreset == "lite" ->
-                    "Mode ringan mengurangi beban render dan audio. Gerakan bisa sedikit kurang halus."
-                else ->
-                    "Mode standar mempertahankan render dan interpolasi audio bawaan."
+            if (performancePreset == "lite") {
+                "Profil Ringan: audio 44,1 kHz, interpolasi audio dan shader dimatikan. Frameskip dapat diatur sendiri."
+            } else {
+                "Profil Standar: pengaturan audio dan gambar bawaan. Frameskip dapat diatur sendiri."
             },
             11f,
             Color.rgb(151, 164, 175)
         ).apply { setPadding(0, dp(5), 0, dp(2)) })
+
+        content.addView(makeActionButton(
+            "Frameskip: " + frameskipModeLabel(),
+            android.R.drawable.ic_media_pause,
+            false
+        ) { showFrameskipDialog() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(7) })
+
+        val lowColorCheck = CheckBox(this).apply {
+            text = "Mode warna 16-bit (uji, dapat mengurangi beban memori grafis)"
+            setTextColor(Color.WHITE)
+            isChecked = lowColorMode
+        }
+        lowColorCheck.setOnCheckedChangeListener { _, checked ->
+            lowColorMode = checked
+            controlPreferences.edit().putBoolean("low_color_mode", checked).apply()
+            Toast.makeText(
+                this,
+                "Mode warna 16-bit akan diterapkan setelah game dibuka ulang.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        content.addView(lowColorCheck)
+
+        if (isMuchiMuchiPork()) {
+            content.addView(makeText("OPSI CV1000 - BISA DIATUR TERPISAH", 11f, Color.rgb(105, 190, 181), true).apply {
+                setPadding(0, dp(12), 0, dp(4))
+            })
+
+            val threadBlitterCheck = CheckBox(this).apply {
+                text = "Thread Blitter (uji multi-thread)"
+                setTextColor(Color.WHITE)
+                isChecked = cv1000ThreadBlitter
+            }
+            threadBlitterCheck.setOnCheckedChangeListener { _, checked ->
+                cv1000ThreadBlitter = checked
+                controlPreferences.edit().putBoolean("cv1000_thread_blitter", checked).apply()
+                updateCv1000Variables()
+            }
+            content.addView(threadBlitterCheck)
+
+            val speedHacksCheck = CheckBox(this).apply {
+                text = "Speed Hacks (uji, dapat memengaruhi timing)"
+                setTextColor(Color.WHITE)
+                isChecked = cv1000SpeedHacks
+            }
+            speedHacksCheck.setOnCheckedChangeListener { _, checked ->
+                cv1000SpeedHacks = checked
+                controlPreferences.edit().putBoolean("cv1000_speed_hacks", checked).apply()
+                updateCv1000Variables()
+            }
+            content.addView(speedHacksCheck)
+
+            val syncBeforeDrawCheck = CheckBox(this).apply {
+                text = "Sinkronisasi blitter sebelum gambar"
+                setTextColor(Color.WHITE)
+                isChecked = cv1000SyncBeforeDraw
+            }
+            syncBeforeDrawCheck.setOnCheckedChangeListener { _, checked ->
+                cv1000SyncBeforeDraw = checked
+                controlPreferences.edit().putBoolean("cv1000_sync_before_draw", checked).apply()
+                updateCv1000Variables()
+            }
+            content.addView(syncBeforeDrawCheck)
+
+            content.addView(makeText(
+                "Mulai dari semua opsi CV1000 dalam keadaan mati. Aktifkan satu per satu dan uji apakah gambar tetap normal.",
+                10f,
+                Color.rgb(151, 164, 175)
+            ).apply { setPadding(0, dp(2), 0, dp(4)) })
+        }
 
         content.addView(makeText("PENGATURAN GAMBAR", 11f, Color.rgb(105, 190, 181), true).apply {
             setPadding(0, dp(12), 0, dp(4))
@@ -1684,41 +1762,85 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun performanceVariables(romFile: File? = currentRom): Array<Variable> {
-        val baseVariables = if (performancePreset == "lite") {
-            arrayOf(
-                Variable("fbneo-frameskip-type", "Fixed"),
-                Variable("fbneo-fixed-frameskip", "1"),
-                Variable("fbneo-samplerate", "44100"),
-                Variable("fbneo-sample-interpolation", "disabled"),
-                Variable("fbneo-fm-interpolation", "disabled")
-            )
-        } else {
-            arrayOf(
-                Variable("fbneo-frameskip-type", "disabled"),
-                Variable("fbneo-fixed-frameskip", "0"),
-                Variable("fbneo-samplerate", "48000"),
-                Variable("fbneo-sample-interpolation", "4-point 3rd order"),
-                Variable("fbneo-fm-interpolation", "4-point 3rd order")
-            )
+        val fixedFrameskip = when (frameSkipMode) {
+            "one" -> "1"
+            "two" -> "2"
+            "profile" -> if (performancePreset == "lite") "1" else "0"
+            else -> "0"
         }
+        val frameskipType = if (fixedFrameskip == "0") "disabled" else "Fixed"
+        val audioIsLite = performancePreset == "lite"
 
-        if (!isMuchiMuchiPork(romFile)) return baseVariables
+        val variables = mutableListOf(
+            Variable("fbneo-frameskip-type", frameskipType),
+            Variable("fbneo-fixed-frameskip", fixedFrameskip),
+            Variable("fbneo-samplerate", if (audioIsLite) "44100" else "48000"),
+            Variable("fbneo-sample-interpolation", if (audioIsLite) "disabled" else "4-point 3rd order"),
+            Variable("fbneo-fm-interpolation", if (audioIsLite) "disabled" else "4-point 3rd order"),
+            Variable("fbneo-allow-depth-32", if (lowColorMode) "disabled" else "enabled")
+        )
 
-        // CV1000-specific options are enabled only in Lite mode and restored in Standard mode.
-        val cv1000Variables = if (performancePreset == "lite") {
-            arrayOf(
-                Variable("fbneo-dipswitch-mmpork-Thread_Blitter", "On"),
-                Variable("fbneo-dipswitch-mmpork-Speed_Hacks", "On"),
-                Variable("fbneo-dipswitch-mmpork-Thread_Sync", "Before Draw")
-            )
-        } else {
-            arrayOf(
-                Variable("fbneo-dipswitch-mmpork-Thread_Blitter", "Off"),
-                Variable("fbneo-dipswitch-mmpork-Speed_Hacks", "Off"),
-                Variable("fbneo-dipswitch-mmpork-Thread_Sync", "Before Exec")
-            )
+        // Keep CV1000 tuning independent from the global Standard/Lite profile.
+        // All three options are off by default to preserve the game's original timing.
+        if (isMuchiMuchiPork(romFile)) {
+            variables.add(Variable(
+                "fbneo-dipswitch-mmpork-Thread_Blitter",
+                if (cv1000ThreadBlitter) "On" else "Off"
+            ))
+            variables.add(Variable(
+                "fbneo-dipswitch-mmpork-Speed_Hacks",
+                if (cv1000SpeedHacks) "On" else "Off"
+            ))
+            variables.add(Variable(
+                "fbneo-dipswitch-mmpork-Thread_Sync",
+                if (cv1000SyncBeforeDraw) "Before Draw" else "Before Exec"
+            ))
         }
-        return baseVariables + cv1000Variables
+        return variables.toTypedArray()
+    }
+
+    private fun frameskipModeLabel(): String = when (frameSkipMode) {
+        "profile" -> "Ikuti profil"
+        "one" -> "Tetap 1 dari 2 frame"
+        "two" -> "Tetap 2 dari 3 frame"
+        else -> "Mati (gambar penuh)"
+    }
+
+    private fun showFrameskipDialog() {
+        val values = arrayOf("off", "profile", "one", "two")
+        val labels = arrayOf(
+            "Mati - tampilkan setiap frame",
+            "Ikuti profil - Ringan 1:2, Standar mati",
+            "Tetap 1 dari 2 frame",
+            "Tetap 2 dari 3 frame"
+        )
+        val selected = values.indexOf(frameSkipMode).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Frameskip")
+            .setMessage("Frameskip dapat mengurangi beban render, tetapi gerakan menjadi kurang halus. Pilih Mati bila gambar terlihat berbayang atau tersendat.")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                frameSkipMode = values[which]
+                controlPreferences.edit().putString("frameskip_mode", frameSkipMode).apply()
+                try {
+                    retroView?.updateVariables(*performanceVariables())
+                } catch (error: Exception) {
+                    android.util.Log.e("FBNeoPerformance", "Gagal mengubah frameskip", error)
+                }
+                dialog.dismiss()
+                showControlSettings()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun updateCv1000Variables() {
+        try {
+            retroView?.updateVariables(*performanceVariables())
+            Toast.makeText(this, "Pengaturan CV1000 diperbarui.", Toast.LENGTH_SHORT).show()
+        } catch (error: Exception) {
+            android.util.Log.e("FBNeoPerformance", "Gagal mengubah opsi CV1000", error)
+            Toast.makeText(this, "Pengaturan disimpan untuk sesi game berikutnya.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showPerformanceDialog() {
@@ -1731,16 +1853,9 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Optimasi performa")
             .setMessage(
-                "Mode Ringan memakai fixed frameskip 1 dari 2 frame, " +
-                    "menurunkan samplerate ke 44,1 kHz, mematikan interpolasi audio " +
-                    "dan filter shader. Sebagian animasi dapat terlihat lebih tersendat." +
-                    if (isMuchiMuchiPork()) {
-                        " Untuk Muchi Muchi Pork!, profil ini juga mengaktifkan blitter multi-thread, " +
-                            "speed-hack timer, dan sinkronisasi sebelum gambar. Jika hasilnya kurang stabil, " +
-                            "pilih Mode Standar untuk mengembalikan nilai bawaan CV1000."
-                    } else {
-                        ""
-                    }
+                "Mode Ringan menurunkan samplerate ke 44,1 kHz, mematikan interpolasi audio " +
+                    "dan filter shader. Frameskip serta opsi CV1000 sekarang bisa diatur terpisah; " +
+                    "keduanya tidak dikunci oleh profil Ringan atau Standar."
             )
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 performancePreset = if (which == 1) "lite" else "standard"
