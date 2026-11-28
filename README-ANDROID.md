@@ -1,7 +1,17 @@
-# FBNeo Android port
+# FBNeo Android
 
-This repository now contains an Android application shell that uses the FBNeo
-libretro core through the LibretroDroid Android frontend.
+A lightweight Android arcade frontend built around the FBNeo Libretro core and
+the LibretroDroid Android frontend.
+
+## Current features
+
+- Home screen with a persistent local ROM library and a custom app icon.
+- Import ROM files from Android document storage.
+- On-screen arcade controls and external gamepad input.
+- Three save-state slots per game, using LibretroDroid's native
+  `serializeState()` and `unserializeState()` APIs.
+- FBNeo and LibretroDroid license texts remain available from the About menu.
+- ARM64-v8a and ARMv7 support.
 
 ## Build
 
@@ -10,22 +20,22 @@ libretro core through the LibretroDroid Android frontend.
 3. Run the workflow.
 4. Download the `FBNeo-Android-debug` artifact from the completed run.
 
-The workflow checks out the LibretroDroid frontend, downloads the published Android
-FBNeo core for ARM64 and ARMv7, and builds a debug APK. The current first version
-uses those published core binaries; it does not yet compile the desktop C++ source
-in this repository into an Android core. Changes to the desktop emulator source
-will therefore not change the packaged core until a source-based Android build is added.
+The workflow checks out the LibretroDroid frontend, downloads the published
+Android FBNeo core for ARM64 and ARMv7, and builds a debug APK. The current
+build uses the published Android core binaries; it does not compile the desktop
+C++ source in this repository into an Android core.
 
 ## Use
 
-Open FBNeo Android and choose a ROM file from the device. The app does not
-include game ROMs or BIOS files. Only use files that you are legally allowed
-to use. Some arcade systems require separate BIOS files in the emulator's
-system directory.
+Open FBNeo Android and choose **Tambah ROM** to import a game. Imported files
+are copied into the app's private storage and remain in the library after the
+app is closed. Select a game to start playing. Use **Simpan** or **Muat** in
+the game toolbar to select one of three state slots. State files are stored
+separately for each imported game.
 
-The first version provides ROM selection, on-screen directional and action
-buttons, and external gamepad input. Save states, remapping, and more detailed
-settings are not included yet.
+The app does not include game ROMs or BIOS files. Only use files that you are
+legally allowed to use. Some arcade systems require separate BIOS files in the
+emulator's system directory.
 
 ## Notes
 
@@ -36,5 +46,4 @@ settings are not included yet.
 - LibretroDroid is a separate GPL-3.0-licensed project used as the Android
   frontend. Its source is fetched from the public repository during the build.
 - No copyrighted game ROMs are distributed by this project.
-- The FBNeo core binary is obtained from the Libretro Android buildbot; the app
-  frontend source is fetched from the public LibretroDroid repository.
+- The FBNeo core binary is obtained from the Libretro Android buildbot.
