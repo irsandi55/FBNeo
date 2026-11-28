@@ -11,9 +11,11 @@ import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
@@ -58,6 +60,15 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { romPicker.launch(arrayOf("*/*")) }
         }
         header.addView(chooseButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(48)
+        ))
+
+        val licenseButton = Button(this).apply {
+            text = "Lisensi"
+            setOnClickListener { showLicenses() }
+        }
+        header.addView(licenseButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             dp(48)
         ))
@@ -243,6 +254,42 @@ class MainActivity : AppCompatActivity() {
         ))
         lifecycle.addObserver(view)
         statusText.text = "Memuat: ${romFile.name}"
+    }
+
+    private fun showLicenses() {
+        val choices = arrayOf(
+            "FBNeo - lisensi non-komersial",
+            "LibretroDroid - GNU GPL v3"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Lisensi perangkat lunak")
+            .setItems(choices) { _, index ->
+                when (index) {
+                    0 -> showLicenseText("Lisensi FBNeo", "licenses/FBNeo-license.txt")
+                    1 -> showLicenseText("GNU GPL v3 - LibretroDroid", "licenses/GPL-3.0.txt")
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun showLicenseText(title: String, assetPath: String) {
+        val licenseText = assets.open(assetPath).bufferedReader().use { it.readText() }
+        val message = TextView(this).apply {
+            text = licenseText
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val scroll = ScrollView(this).apply {
+            addView(message)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("Tutup", null)
+            .show()
     }
 
     private fun dp(value: Int): Int =
