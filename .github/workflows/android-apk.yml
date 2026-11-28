@@ -1,0 +1,74 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - android-port
+    paths:
+      - 'app/**'
+      - 'settings.gradle'
+      - 'build.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build FBNeo Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout FBNeo fork
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;34.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+
+      - name: Fetch LibretroDroid Android frontend
+        run: |
+          git clone --depth 1 --recurse-submodules https://github.com/irsandi55/LibretroDroid.git third_party/LibretroDroid
+          git -C third_party/LibretroDroid submodule update --init --recursive
+
+      - name: Download FBNeo Android cores
+        shell: bash
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a; do
+            output="app/src/main/jniLibs/$abi"
+            mkdir -p "$output"
+            archive="$RUNNER_TEMP/fbneo-$abi.zip"
+            url="https://buildbot.libretro.com/nightly/android/latest/$abi/fbneo_libretro_android.so.zip"
+            curl --fail --location --retry 3 "$url" --output "$archive"
+            unzip -o "$archive" -d "$output"
+            test -f "$output/fbneo_libretro_android.so"
+          done
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FBNeo-Android-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
