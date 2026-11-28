@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -24,6 +25,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +36,7 @@ import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
     private lateinit var homeScreen: LinearLayout
@@ -47,6 +50,22 @@ class MainActivity : AppCompatActivity() {
     private var currentRom: File? = null
     private var stateOperationInProgress = false
 
+    private var controlScale = 1.0f
+    private var controlOpacity = 0.86f
+    private var controlOverlay: FrameLayout? = null
+    private val controlPanels = mutableMapOf<String, View>()
+    private val virtualButtons = mutableMapOf<String, ArcadeButtonView>()
+    private val buttonMapping = mutableMapOf(
+        "A" to KeyEvent.KEYCODE_BUTTON_A,
+        "B" to KeyEvent.KEYCODE_BUTTON_B,
+        "X" to KeyEvent.KEYCODE_BUTTON_X,
+        "Y" to KeyEvent.KEYCODE_BUTTON_Y
+    )
+    private val activeExternalAxisKeys = mutableSetOf<Int>()
+    private val controlPreferences by lazy {
+        getSharedPreferences("arcade_control_settings", MODE_PRIVATE)
+    }
+
     private val romDirectory: File
         get() = File(filesDir, "roms").apply { mkdirs() }
 
@@ -59,6 +78,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        controlScale = controlPreferences.getFloat("scale", 1.0f).coerceIn(0.75f, 1.25f)
+        controlOpacity = controlPreferences.getFloat("opacity", 0.86f).coerceIn(0.35f, 1.0f)
+        buttonMapping.keys.toList().forEach { label ->
+            buttonMapping[label] = controlPreferences.getInt(
+                "map_" + label,
+                buttonMapping[label] ?: KeyEvent.KEYCODE_BUTTON_A
+            )
+        }
         romDirectory
         stateDirectory
         buildScreen()
@@ -190,6 +217,12 @@ class MainActivity : AppCompatActivity() {
         gameTitleText.ellipsize = android.text.TextUtils.TruncateAt.END
         gameTitleText.setPadding(dp(8), 0, dp(4), 0)
         toolbar.addView(gameTitleText, LinearLayout.LayoutParams(0, dp(44), 1f))
+        toolbar.addView(makeIconButton(
+            android.R.drawable.ic_menu_manage,
+            "Pengaturan kontrol"
+        ) { showControlSettings() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            setMargins(dp(1), 0, dp(2), 0)
+        })
         toolbar.addView(makeCompactButton("Simpan", android.R.drawable.ic_menu_save) {
             chooseStateSlot(true)
         }, LinearLayout.LayoutParams(dp(78), dp(40)).apply {
@@ -209,10 +242,6 @@ class MainActivity : AppCompatActivity() {
             1f
         ).apply { topMargin = dp(5) })
 
-        screen.addView(buildControls(), LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
         return screen
     }
 
@@ -394,6 +423,12 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        val overlay = buildControls()
+        controlOverlay = overlay
+        gameContainer.addView(overlay, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         homeScreen.visibility = View.GONE
         gameScreen.visibility = View.VISIBLE
         lifecycle.addObserver(view)
@@ -412,7 +447,14 @@ class MainActivity : AppCompatActivity() {
                 // The activity lifecycle may already have released the native core.
             }
         }
+        activeExternalAxisKeys.toList().forEach {
+            view?.sendKeyEvent(KeyEvent.ACTION_UP, it)
+        }
+        activeExternalAxisKeys.clear()
         gameContainer.removeAllViews()
+        controlOverlay = null
+        controlPanels.clear()
+        virtualButtons.clear()
         currentRom = null
         if (showHome) {
             gameScreen.visibility = View.GONE
@@ -516,24 +558,34 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun buildControls(): View {
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(4), dp(5), dp(4), dp(4))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(63, 70, 75), Color.rgb(24, 29, 34), Color.rgb(11, 15, 19))
-            ).apply {
-                cornerRadius = dp(13).toFloat()
-                setStroke(dp(1), Color.rgb(91, 101, 107))
-            }
+    private fun buildControls(): FrameLayout {
+        val overlay = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            isClickable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        controlPanels.clear()
+        virtualButtons.clear()
 
+        val joystickPanel = FrameLayout(this)
         val joystick = ArcadeJoystickView()
-        controls.addView(joystick, LinearLayout.LayoutParams(0, dp(136), 1.05f))
+        joystickPanel.addView(joystick, FrameLayout.LayoutParams(
+            dp(136), dp(136), Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = dp(21) })
+        addDragHandle(joystickPanel, "JOYSTICK")
+        addControlPanel(
+            overlay,
+            "joystick",
+            joystickPanel,
+            FrameLayout.LayoutParams(dp(152), dp(162), Gravity.BOTTOM or Gravity.START).apply {
+                leftMargin = dp(8)
+                bottomMargin = dp(8)
+            }
+        )
 
-        val faceButtons = LinearLayout(this).apply {
+        val facePanel = FrameLayout(this)
+        val faceGrid = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
@@ -542,59 +594,318 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         topRow.addView(
-            ArcadeButtonView("Y", KeyEvent.KEYCODE_BUTTON_Y, Color.rgb(22, 177, 211)),
+            createArcadeButton("Y", Color.rgb(22, 177, 211)),
             LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(2), dp(1), dp(2), dp(1))
+                setMargins(dp(1), dp(1), dp(2), dp(1))
             }
         )
         topRow.addView(
-            ArcadeButtonView("X", KeyEvent.KEYCODE_BUTTON_X, Color.rgb(202, 45, 48)),
+            createArcadeButton("X", Color.rgb(202, 45, 48)),
             LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(2), dp(1), dp(2), dp(1))
+                setMargins(dp(2), dp(1), dp(1), dp(1))
             }
         )
-        faceButtons.addView(topRow)
-
+        faceGrid.addView(topRow)
         val bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         bottomRow.addView(
-            ArcadeButtonView("B", KeyEvent.KEYCODE_BUTTON_B, Color.rgb(202, 45, 48)),
+            createArcadeButton("B", Color.rgb(202, 45, 48)),
             LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(2), dp(1), dp(2), dp(1))
+                setMargins(dp(1), dp(1), dp(2), dp(1))
             }
         )
         bottomRow.addView(
-            ArcadeButtonView("A", KeyEvent.KEYCODE_BUTTON_A, Color.rgb(22, 177, 211)),
+            createArcadeButton("A", Color.rgb(22, 177, 211)),
             LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(2), dp(1), dp(2), dp(1))
+                setMargins(dp(2), dp(1), dp(1), dp(1))
             }
         )
-        faceButtons.addView(bottomRow)
-        controls.addView(faceButtons, LinearLayout.LayoutParams(0, dp(112), 1.05f))
+        faceGrid.addView(bottomRow)
+        facePanel.addView(faceGrid, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = dp(22) })
+        addDragHandle(facePanel, "TOMBOL")
+        addControlPanel(
+            overlay,
+            "actions",
+            facePanel,
+            FrameLayout.LayoutParams(dp(116), dp(132), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(8)
+                bottomMargin = dp(8)
+            }
+        )
 
-        val systemButtons = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val utilityPanel = FrameLayout(this)
+        val utilityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(3), 0, dp(3), 0)
         }
-        systemButtons.addView(
+        utilityRow.addView(
             makeArcadeUtilityButton("COIN", KeyEvent.KEYCODE_BUTTON_SELECT),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(38)
-            ).apply { bottomMargin = dp(7) }
+            LinearLayout.LayoutParams(dp(68), dp(32)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
         )
-        systemButtons.addView(
+        utilityRow.addView(
             makeArcadeUtilityButton("START", KeyEvent.KEYCODE_BUTTON_START),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(38)
-            )
+            LinearLayout.LayoutParams(dp(68), dp(32)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
         )
-        controls.addView(systemButtons, LinearLayout.LayoutParams(0, dp(96), 0.78f))
-        return controls
+        utilityPanel.addView(utilityRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(3) })
+        addDragHandle(utilityPanel, "COIN / START")
+        addControlPanel(
+            overlay,
+            "system",
+            utilityPanel,
+            FrameLayout.LayoutParams(dp(158), dp(60), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(8)
+            }
+        )
+
+        applyControlAppearance()
+        return overlay
+    }
+
+    private fun createArcadeButton(label: String, color: Int): ArcadeButtonView {
+        val view = ArcadeButtonView(
+            label,
+            buttonMapping[label] ?: KeyEvent.KEYCODE_BUTTON_A,
+            color
+        )
+        virtualButtons[label] = view
+        return view
+    }
+
+    private fun addDragHandle(panel: FrameLayout, description: String) {
+        val handle = TextView(this).apply {
+            text = "MOVE"
+            textSize = 8f
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(235, 242, 242))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(86, 100, 106), Color.rgb(30, 39, 44))
+            ).apply {
+                cornerRadius = dp(6).toFloat()
+                setStroke(dp(1), Color.rgb(131, 145, 149))
+            }
+            contentDescription = "Pindahkan kontrol " + description
+            isClickable = true
+            isFocusable = true
+        }
+        panel.addView(handle, FrameLayout.LayoutParams(dp(42), dp(19), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(1)
+        })
+        handle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    handle.alpha = 0.72f
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handle.alpha = 1.0f
+                    true
+                }
+                else -> true
+            }
+        }
+        makePanelDraggable(panel, description.lowercase(Locale.ROOT).replace(" ", "_").replace("/", "_"))
+    }
+
+    private fun addControlPanel(
+        overlay: FrameLayout,
+        key: String,
+        panel: View,
+        params: FrameLayout.LayoutParams
+    ) {
+        controlPanels[key] = panel
+        overlay.addView(panel, params)
+        panel.post {
+            val density = resources.displayMetrics.density
+            val savedX = controlPreferences.getFloat("pos_" + key + "_x", 0f) * density
+            val savedY = controlPreferences.getFloat("pos_" + key + "_y", 0f) * density
+            panel.translationX = savedX.coerceIn(-panel.left.toFloat(), (overlay.width - panel.right).toFloat())
+            panel.translationY = savedY.coerceIn(-panel.top.toFloat(), (overlay.height - panel.bottom).toFloat())
+        }
+    }
+
+    private fun makePanelDraggable(panel: View, key: String) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startTranslationX = 0f
+        var startTranslationY = 0f
+        panel.tag = key
+        val handle = (panel as? FrameLayout)?.getChildAt(0) ?: return
+        handle.setOnTouchListener { _, event ->
+            val overlay = controlOverlay ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startTranslationX = panel.translationX
+                    startTranslationY = panel.translationY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val nextX = startTranslationX + event.rawX - downRawX
+                    val nextY = startTranslationY + event.rawY - downRawY
+                    panel.translationX = nextX.coerceIn(
+                        -panel.left.toFloat(),
+                        (overlay.width - panel.right).toFloat()
+                    )
+                    panel.translationY = nextY.coerceIn(
+                        -panel.top.toFloat(),
+                        (overlay.height - panel.bottom).toFloat()
+                    )
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val density = resources.displayMetrics.density
+                    controlPreferences.edit()
+                        .putFloat("pos_" + key + "_x", panel.translationX / density)
+                        .putFloat("pos_" + key + "_y", panel.translationY / density)
+                        .apply()
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun applyControlAppearance() {
+        controlPanels.values.forEach { panel ->
+            panel.alpha = controlOpacity
+            panel.scaleX = controlScale
+            panel.scaleY = controlScale
+        }
+    }
+
+    private fun showControlSettings() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val sizeLabel = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+        }
+        val sizeSeek = SeekBar(this).apply {
+            max = 50
+            progress = ((controlScale - 0.75f) * 100f).toInt().coerceIn(0, 50)
+        }
+        val opacityLabel = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+        }
+        val opacitySeek = SeekBar(this).apply {
+            max = 65
+            progress = ((controlOpacity - 0.35f) * 100f).toInt().coerceIn(0, 65)
+        }
+        fun updateLabels() {
+            sizeLabel.text = "Ukuran kontrol: " + (controlScale * 100f).toInt() + "%"
+            opacityLabel.text = "Transparansi kontrol: " + (controlOpacity * 100f).toInt() + "%"
+        }
+        updateLabels()
+        sizeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                controlScale = 0.75f + progress / 100f
+                updateLabels()
+                applyControlAppearance()
+                controlPreferences.edit().putFloat("scale", controlScale).apply()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                controlOpacity = 0.35f + progress / 100f
+                updateLabels()
+                applyControlAppearance()
+                controlPreferences.edit().putFloat("opacity", controlOpacity).apply()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        content.addView(sizeLabel)
+        content.addView(sizeSeek)
+        content.addView(opacityLabel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) })
+        content.addView(opacitySeek)
+        content.addView(makeActionButton(
+            "Pemetaan tombol",
+            android.R.drawable.ic_menu_preferences,
+            false
+        ) { showButtonMappingDialog() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(14) })
+
+        AlertDialog.Builder(this)
+            .setTitle("Pengaturan kontrol")
+            .setView(content)
+            .setNeutralButton("Reset posisi") { _, _ -> resetControlPositions() }
+            .setNegativeButton("Tutup", null)
+            .setPositiveButton("Selesai", null)
+            .show()
+    }
+
+    private fun resetControlPositions() {
+        controlPanels.forEach { (key, panel) ->
+            panel.translationX = 0f
+            panel.translationY = 0f
+            controlPreferences.edit()
+                .remove("pos_" + key + "_x")
+                .remove("pos_" + key + "_y")
+                .apply()
+        }
+    }
+
+    private fun showButtonMappingDialog() {
+        val labels = arrayOf("A", "B", "X", "Y")
+        AlertDialog.Builder(this)
+            .setTitle("Pilih tombol virtual")
+            .setItems(labels) { _, index -> choosePhysicalButton(labels[index]) }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun choosePhysicalButton(label: String) {
+        val optionNames = arrayOf("A", "B", "X", "Y", "L1", "R1", "L2", "R2")
+        val optionCodes = intArrayOf(
+            KeyEvent.KEYCODE_BUTTON_A,
+            KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y,
+            KeyEvent.KEYCODE_BUTTON_L1,
+            KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_L2,
+            KeyEvent.KEYCODE_BUTTON_R2
+        )
+        val current = buttonMapping[label] ?: KeyEvent.KEYCODE_BUTTON_A
+        val selected = optionCodes.indexOf(current).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Pemetaan tombol " + label)
+            .setSingleChoiceItems(optionNames, selected) { dialog, which ->
+                val keyCode = optionCodes[which]
+                buttonMapping[label] = keyCode
+                controlPreferences.edit().putInt("map_" + label, keyCode).apply()
+                virtualButtons[label]?.setKeyCode(keyCode)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun makeArcadeUtilityButton(label: String, keyCode: Int): View {
@@ -633,7 +944,7 @@ class MainActivity : AppCompatActivity() {
 
     private inner class ArcadeButtonView(
         private val buttonLabel: String,
-        private val keyCode: Int,
+        private var keyCode: Int,
         private val buttonColor: Int
     ) : View(this@MainActivity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -643,6 +954,11 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             contentDescription = "Tombol " + buttonLabel
+        }
+
+        fun setKeyCode(newKeyCode: Int) {
+            keyCode = newKeyCode
+            invalidate()
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -1179,6 +1495,60 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val gamepadKey = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_BUTTON_A,
+            KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y,
+            KeyEvent.KEYCODE_BUTTON_L1,
+            KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_L2,
+            KeyEvent.KEYCODE_BUTTON_R2,
+            KeyEvent.KEYCODE_BUTTON_SELECT,
+            KeyEvent.KEYCODE_BUTTON_START -> true
+            else -> false
+        }
+        if (retroView != null && gamepadKey &&
+            (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+        ) {
+            retroView?.sendKeyEvent(event.action, event.keyCode)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val joystickSource = (event.source and InputDevice.SOURCE_JOYSTICK) ==
+            InputDevice.SOURCE_JOYSTICK
+        if (retroView != null && joystickSource && event.action == MotionEvent.ACTION_MOVE) {
+            var x = event.getAxisValue(MotionEvent.AXIS_X)
+            var y = event.getAxisValue(MotionEvent.AXIS_Y)
+            if (abs(x) < 0.15f) x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            if (abs(y) < 0.15f) y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            val nextKeys = mutableSetOf<Int>()
+            if (x < -0.45f) nextKeys.add(KeyEvent.KEYCODE_DPAD_LEFT)
+            if (x > 0.45f) nextKeys.add(KeyEvent.KEYCODE_DPAD_RIGHT)
+            if (y < -0.45f) nextKeys.add(KeyEvent.KEYCODE_DPAD_UP)
+            if (y > 0.45f) nextKeys.add(KeyEvent.KEYCODE_DPAD_DOWN)
+            (activeExternalAxisKeys - nextKeys).forEach {
+                retroView?.sendKeyEvent(KeyEvent.ACTION_UP, it)
+            }
+            (nextKeys - activeExternalAxisKeys).forEach {
+                retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, it)
+            }
+            activeExternalAxisKeys.clear()
+            activeExternalAxisKeys.addAll(nextKeys)
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
