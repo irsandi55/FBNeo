@@ -12,6 +12,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -33,6 +34,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.documentfile.provider.DocumentFile
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
@@ -40,6 +42,17 @@ import com.swordfish.libretrodroid.ViewportAlignment
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+
+private const val MAX_SCAN_DEPTH = 12
+private const val MAX_SCAN_ARCHIVES = 5000
+private val BIOS_ARCHIVES = setOf(
+    "pgm.zip", "neogeo.zip", "skns.zip", "decocass.zip", "bubsys.zip",
+    "cchip.zip", "isgsm.zip", "midssio.zip", "msx.zip", "namcoc69.zip",
+    "namcoc70.zip", "namcoc75.zip", "nmk004.zip", "ym2608.zip",
+    "channelf.zip", "coleco.zip", "dsp1.zip", "dsp1b.zip", "dsp2.zip",
+    "dsp3.zip", "dsp4.zip", "fdsbios.zip", "neocdz.zip", "ngp.zip",
+    "spectrum.zip", "spec128.zip", "spec1282a.zip", "st010.zip", "st011.zip"
+)
 
 class MainActivity : AppCompatActivity() {
     private lateinit var homeScreen: LinearLayout
@@ -51,6 +64,7 @@ class MainActivity : AppCompatActivity() {
 
     private var retroView: GLRetroView? = null
     private var currentRom: File? = null
+    private var romScanInProgress = false
 
     private var controlScale = 1.0f
     private var controlOpacity = 0.86f
@@ -83,6 +97,21 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) importRom(uri)
     }
 
+    private val romFolderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // The folder can still be scanned during this activity session.
+            }
+            controlPreferences.edit().putString("last_rom_folder", uri.toString()).apply()
+            scanRomFolder(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controlScale = controlPreferences.getFloat("scale", 1.0f).coerceIn(0.75f, 1.25f)
@@ -108,6 +137,7 @@ class MainActivity : AppCompatActivity() {
         romDirectory
         buildScreen()
         refreshRomList()
+        rescanLastRomFolder()
     }
 
     private fun buildScreen() {
@@ -177,6 +207,22 @@ class MainActivity : AppCompatActivity() {
             android.R.drawable.ic_menu_add,
             true
         ) { romPicker.launch(arrayOf("*/*")) })
+        introCard.addView(makeActionButton(
+            "Pilih Folder ROM dan Pindai",
+            android.R.drawable.ic_menu_search,
+            false
+        ) { romFolderPicker.launch(null) }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        introCard.addView(makeActionButton(
+            "Pindai Ulang Folder Terakhir",
+            android.R.drawable.ic_menu_rotate,
+            false
+        ) { rescanLastRomFolder() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
         screen.addView(introCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -277,7 +323,7 @@ class MainActivity : AppCompatActivity() {
             emptyTitle.setPadding(0, dp(8), 0, dp(4))
             emptyCard.addView(emptyTitle)
             emptyCard.addView(makeText(
-                "Tekan Tambah ROM untuk memasukkan game pertama.",
+                "Tekan Tambah ROM atau pilih folder untuk memindai arsip game.",
                 12f,
                 Color.rgb(151, 164, 175)
             ))
@@ -340,6 +386,159 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
+    private fun rescanLastRomFolder() {
+        val saved = controlPreferences.getString("last_rom_folder", null)
+        if (saved.isNullOrBlank()) return
+        scanRomFolder(Uri.parse(saved))
+    }
+
+    private fun isSupportedRomArchive(name: String): Boolean {
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return extension == "zip" || extension == "7z"
+    }
+
+    private fun isBiosArchive(name: String): Boolean {
+        return name.lowercase(Locale.ROOT) in BIOS_ARCHIVES
+    }
+
+    private fun collectRomArchives(
+        directory: DocumentFile,
+        depth: Int,
+        output: MutableList<DocumentFile>
+    ) {
+        if (depth > MAX_SCAN_DEPTH || output.size >= MAX_SCAN_ARCHIVES) return
+        directory.listFiles().forEach { child ->
+            if (output.size >= MAX_SCAN_ARCHIVES) return
+            when {
+                child.isDirectory -> collectRomArchives(child, depth + 1, output)
+                child.isFile && child.name != null && isSupportedRomArchive(child.name!!) ->
+                    output.add(child)
+            }
+        }
+    }
+
+    private fun findImportedRom(fileName: String, expectedSize: Long): File? {
+        val direct = File(romDirectory, fileName)
+        if (direct.isFile && (expectedSize <= 0L || direct.length() == expectedSize)) {
+            return direct
+        }
+
+        val dot = fileName.lastIndexOf('.')
+        val base = if (dot > 0) fileName.substring(0, dot) else fileName
+        val extension = if (dot > 0) fileName.substring(dot) else ""
+        var index = 2
+        while (index < 10000) {
+            val candidate = File(romDirectory, base + " (" + index + ")" + extension)
+            if (!candidate.exists()) return null
+            if (candidate.isFile && (expectedSize <= 0L || candidate.length() == expectedSize)) {
+                return candidate
+            }
+            index++
+        }
+        return null
+    }
+
+    private fun copyUriToFile(uri: Uri, destination: File, overwrite: Boolean): Boolean {
+        destination.parentFile?.mkdirs()
+        if (!overwrite && destination.isFile) return false
+
+        val temporary = File(destination.parentFile, destination.name + ".importing")
+        temporary.delete()
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Dokumen tidak dapat dibaca")
+
+            if (destination.exists() && !destination.delete()) {
+                throw IllegalStateException("File tujuan tidak dapat diperbarui")
+            }
+            if (!temporary.renameTo(destination)) {
+                temporary.copyTo(destination, overwrite = true)
+                temporary.delete()
+            }
+            return true
+        } catch (error: Exception) {
+            temporary.delete()
+            throw error
+        }
+    }
+
+    private fun scanRomFolder(treeUri: Uri) {
+        if (romScanInProgress) {
+            Toast.makeText(this, "Pemindaian folder masih berjalan.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        romScanInProgress = true
+        homeStatus.text = "Memindai folder ROM dan subfolder..."
+        Thread {
+            var imported = 0
+            var biosInstalled = 0
+            var skipped = 0
+            var failed = 0
+            var found = 0
+            var truncated = false
+
+            try {
+                val root = DocumentFile.fromTreeUri(applicationContext, treeUri)
+                    ?: throw IllegalStateException("Folder tidak dapat dibuka")
+                val archives = mutableListOf<DocumentFile>()
+                collectRomArchives(root, 0, archives)
+                found = archives.size
+                truncated = archives.size >= MAX_SCAN_ARCHIVES
+
+                archives.forEach { document ->
+                    try {
+                        val documentName = document.name ?: return@forEach
+                        val safeName = documentName
+                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                            .trim('.', '_')
+                            .ifBlank { "game.zip" }
+                        val size = document.length()
+
+                        if (isBiosArchive(safeName)) {
+                            val biosFolder = File(filesDir, "system/fbneo").apply { mkdirs() }
+                            val destination = File(biosFolder, safeName.lowercase(Locale.ROOT))
+                            if (destination.isFile && (size <= 0L || destination.length() == size)) {
+                                skipped++
+                            } else {
+                                copyUriToFile(document.uri, destination, overwrite = true)
+                                biosInstalled++
+                            }
+                        } else {
+                            if (findImportedRom(safeName, size) != null) {
+                                skipped++
+                            } else {
+                                val destination = uniqueRomFile(safeName)
+                                if (copyUriToFile(document.uri, destination, overwrite = false)) {
+                                    imported++
+                                } else {
+                                    skipped++
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+            } catch (_: Exception) {
+                failed++
+            }
+
+            runOnUiThread {
+                romScanInProgress = false
+                refreshRomList()
+                val summary = "Ditemukan " + found + " arsip. Ditambahkan: " + imported +
+                    ", BIOS: " + biosInstalled + ", dilewati: " + skipped + ", gagal: " + failed + "."
+                homeStatus.text = if (truncated) {
+                    summary + " Batas pemindaian tercapai; pilih folder yang lebih kecil."
+                } else {
+                    summary
+                }
+                Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
     private fun importRom(uri: Uri) {
         try {
             val displayName = contentResolver.query(
@@ -359,17 +558,20 @@ class MainActivity : AppCompatActivity() {
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
                 .trim('.', '_')
                 .ifBlank { "game.rom" }
-            val target = uniqueRomFile(safeName)
-            val temporary = File(romDirectory, "${target.name}.importing")
-
-            contentResolver.openInputStream(uri)?.use { input ->
-                temporary.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IllegalStateException("File ROM tidak dapat dibuka")
-
-            if (!temporary.renameTo(target)) {
-                temporary.copyTo(target, overwrite = true)
-                temporary.delete()
+            if (isBiosArchive(safeName)) {
+                val biosFolder = File(filesDir, "system/fbneo").apply { mkdirs() }
+                val destination = File(biosFolder, safeName.lowercase(Locale.ROOT))
+                copyUriToFile(uri, destination, overwrite = true)
+                Toast.makeText(this, "BIOS ditambahkan ke folder FBNeo.", Toast.LENGTH_LONG).show()
+                return
             }
+
+            if (findImportedRom(safeName, -1L) != null) {
+                Toast.makeText(this, "ROM dengan nama itu sudah ada di perpustakaan.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val target = uniqueRomFile(safeName)
+            copyUriToFile(uri, target, overwrite = false)
 
             refreshRomList()
             Toast.makeText(
@@ -497,9 +699,9 @@ class MainActivity : AppCompatActivity() {
             overlay,
             "joystick",
             joystickPanel,
-            FrameLayout.LayoutParams(dp(152), dp(162), Gravity.TOP or Gravity.START).apply {
+            FrameLayout.LayoutParams(dp(152), dp(162), Gravity.BOTTOM or Gravity.START).apply {
                 leftMargin = dp(8)
-                topMargin = dp(8)
+                bottomMargin = dp(8)
             }
         )
 
@@ -552,9 +754,9 @@ class MainActivity : AppCompatActivity() {
             overlay,
             "actions",
             facePanel,
-            FrameLayout.LayoutParams(dp(116), dp(132), Gravity.TOP or Gravity.END).apply {
+            FrameLayout.LayoutParams(dp(116), dp(132), Gravity.BOTTOM or Gravity.END).apply {
                 rightMargin = dp(8)
-                topMargin = dp(8)
+                bottomMargin = dp(8)
             }
         )
 
@@ -585,8 +787,8 @@ class MainActivity : AppCompatActivity() {
             overlay,
             "system",
             utilityPanel,
-            FrameLayout.LayoutParams(dp(158), dp(60), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(8)
+            FrameLayout.LayoutParams(dp(158), dp(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(12)
             }
         )
 
