@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private var controlScale = 1.0f
     private var controlOpacity = 0.86f
     private var controlPreset = "standard"
+    private var performancePreset = "lite"
     private var displayZoom = 1.0f
     private var displayOffsetX = 0.0f
     private var displayOffsetY = 0.0f
@@ -133,6 +134,7 @@ class MainActivity : AppCompatActivity() {
         controlScale = controlPreferences.getFloat("scale", 1.0f).coerceIn(0.75f, 1.25f)
         controlOpacity = controlPreferences.getFloat("opacity", 0.86f).coerceIn(0.35f, 1.0f)
         controlPreset = controlPreferences.getString("control_preset", "standard") ?: "standard"
+        performancePreset = controlPreferences.getString("performance_preset", "lite") ?: "lite"
         displayZoom = controlPreferences.getFloat("video_zoom", 1.0f).coerceIn(0.75f, 1.75f)
         displayOffsetX = controlPreferences.getFloat("video_x", 0.0f).coerceIn(-0.30f, 0.30f)
         displayOffsetY = controlPreferences.getFloat("video_y", 0.0f).coerceIn(-0.30f, 0.30f)
@@ -934,7 +936,9 @@ class MainActivity : AppCompatActivity() {
             savesDirectory = savesDir.absolutePath
             shader = currentShaderConfig()
             viewportAlignment = this@MainActivity.viewportAlignment
-            preferLowLatencyAudio = true
+            variables = performanceVariables()
+            preferLowLatencyAudio = performancePreset != "lite"
+            skipDuplicateFrames = true
         }
 
         val view = GLRetroView(this, data).apply {
@@ -1394,6 +1398,27 @@ class MainActivity : AppCompatActivity() {
         content.addView(controlOpacityLabel)
         content.addView(controlOpacitySeek)
 
+        content.addView(makeText("OPTIMASI PERFORMA", 11f, Color.rgb(105, 190, 181), true).apply {
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        content.addView(makeActionButton(
+            "Mode performa: " + performancePresetLabel(),
+            android.R.drawable.ic_menu_manage,
+            false
+        ) { showPerformanceDialog() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        content.addView(makeText(
+            if (performancePreset == "lite") {
+                "Mode ringan mengurangi beban render dan audio. Gerakan bisa sedikit kurang halus."
+            } else {
+                "Mode standar mempertahankan render dan interpolasi audio bawaan."
+            },
+            11f,
+            Color.rgb(151, 164, 175)
+        ).apply { setPadding(0, dp(5), 0, dp(2)) })
+
         content.addView(makeText("PENGATURAN GAMBAR", 11f, Color.rgb(105, 190, 181), true).apply {
             setPadding(0, dp(12), 0, dp(4))
         })
@@ -1524,6 +1549,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun currentShaderConfig(): ShaderConfig {
+        if (performancePreset == "lite") return ShaderConfig.Default
         return when (shaderMode) {
             "crt" -> ShaderConfig.CRT
             "lcd" -> ShaderConfig.LCD
@@ -1631,6 +1657,77 @@ class MainActivity : AppCompatActivity() {
                 .remove("pos_" + key + "_y")
                 .apply()
         }
+    }
+
+    private fun performancePresetLabel(): String =
+        if (performancePreset == "lite") "Mode Ringan" else "Standar"
+
+    private fun performanceVariables(): Array<Variable> {
+        return if (performancePreset == "lite") {
+            arrayOf(
+                Variable("fbneo-frameskip-type", "Fixed"),
+                Variable("fbneo-fixed-frameskip", "1"),
+                Variable("fbneo-samplerate", "44100"),
+                Variable("fbneo-sample-interpolation", "disabled"),
+                Variable("fbneo-fm-interpolation", "disabled")
+            )
+        } else {
+            arrayOf(
+                Variable("fbneo-frameskip-type", "disabled"),
+                Variable("fbneo-fixed-frameskip", "0"),
+                Variable("fbneo-samplerate", "48000"),
+                Variable("fbneo-sample-interpolation", "4-point 3rd order"),
+                Variable("fbneo-fm-interpolation", "4-point 3rd order")
+            )
+        }
+    }
+
+    private fun showPerformanceDialog() {
+        val labels = arrayOf(
+            "Standar - gambar dan suara lebih halus",
+            "Mode Ringan - kurangi beban untuk HP kelas menengah"
+        )
+        val selected = if (performancePreset == "lite") 1 else 0
+
+        AlertDialog.Builder(this)
+            .setTitle("Optimasi performa")
+            .setMessage(
+                "Mode Ringan memakai fixed frameskip 1 dari 2 frame, " +
+                    "menurunkan samplerate ke 44,1 kHz, mematikan interpolasi audio " +
+                    "dan filter shader. Sebagian animasi dapat terlihat lebih tersendat."
+            )
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                performancePreset = if (which == 1) "lite" else "standard"
+                controlPreferences.edit()
+                    .putString("performance_preset", performancePreset)
+                    .apply()
+
+                try {
+                    retroView?.updateVariables(*performanceVariables())
+                    retroView?.shader = currentShaderConfig()
+                } catch (error: Exception) {
+                    android.util.Log.e("FBNeoPerformance", "Gagal menerapkan profil performa", error)
+                    Toast.makeText(
+                        this,
+                        "Profil disimpan. Pengaturan akan diterapkan saat game dibuka ulang.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+
+                dialog.dismiss()
+                Toast.makeText(
+                    this,
+                    if (performancePreset == "lite") {
+                        "Mode Ringan aktif. Buka ulang game agar pengaturan audio diterapkan sepenuhnya."
+                    } else {
+                        "Mode Standar aktif. Buka ulang game agar seluruh pengaturan kembali normal."
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+                showControlSettings()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun controlPresetLabel(): String =
