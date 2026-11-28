@@ -1,6 +1,13 @@
 package com.irsandi.fbneo
 
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -512,92 +519,526 @@ class MainActivity : AppCompatActivity() {
     private fun buildControls(): View {
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(1))
-        }
-        val dpad = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(4), dp(5), dp(4), dp(4))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(63, 70, 75), Color.rgb(24, 29, 34), Color.rgb(11, 15, 19))
+            ).apply {
+                cornerRadius = dp(13).toFloat()
+                setStroke(dp(1), Color.rgb(91, 101, 107))
+            }
         }
-        addControlRow(dpad, null, "↑" to KeyEvent.KEYCODE_DPAD_UP, null)
-        addControlRow(
-            dpad,
-            "←" to KeyEvent.KEYCODE_DPAD_LEFT,
-            null,
-            "→" to KeyEvent.KEYCODE_DPAD_RIGHT
-        )
-        addControlRow(dpad, null, "↓" to KeyEvent.KEYCODE_DPAD_DOWN, null)
-        controls.addView(dpad, LinearLayout.LayoutParams(0, dp(150), 1f))
+
+        val joystick = ArcadeJoystickView()
+        controls.addView(joystick, LinearLayout.LayoutParams(0, dp(136), 1.05f))
 
         val faceButtons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        addControlRow(
-            faceButtons,
-            "Y" to KeyEvent.KEYCODE_BUTTON_Y,
-            "X" to KeyEvent.KEYCODE_BUTTON_X
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        topRow.addView(
+            ArcadeButtonView("Y", KeyEvent.KEYCODE_BUTTON_Y, Color.rgb(22, 177, 211)),
+            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                setMargins(dp(2), dp(1), dp(2), dp(1))
+            }
         )
-        addControlRow(
-            faceButtons,
-            "B" to KeyEvent.KEYCODE_BUTTON_B,
-            "A" to KeyEvent.KEYCODE_BUTTON_A
+        topRow.addView(
+            ArcadeButtonView("X", KeyEvent.KEYCODE_BUTTON_X, Color.rgb(202, 45, 48)),
+            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                setMargins(dp(2), dp(1), dp(2), dp(1))
+            }
         )
-        controls.addView(faceButtons, LinearLayout.LayoutParams(0, dp(100), 1f))
+        faceButtons.addView(topRow)
+
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        bottomRow.addView(
+            ArcadeButtonView("B", KeyEvent.KEYCODE_BUTTON_B, Color.rgb(202, 45, 48)),
+            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                setMargins(dp(2), dp(1), dp(2), dp(1))
+            }
+        )
+        bottomRow.addView(
+            ArcadeButtonView("A", KeyEvent.KEYCODE_BUTTON_A, Color.rgb(22, 177, 211)),
+            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                setMargins(dp(2), dp(1), dp(2), dp(1))
+            }
+        )
+        faceButtons.addView(bottomRow)
+        controls.addView(faceButtons, LinearLayout.LayoutParams(0, dp(112), 1.05f))
 
         val systemButtons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(3), 0, dp(3), 0)
         }
-        addControlRow(
-            systemButtons,
-            "SELECT" to KeyEvent.KEYCODE_BUTTON_SELECT,
-            "START" to KeyEvent.KEYCODE_BUTTON_START
+        systemButtons.addView(
+            makeArcadeUtilityButton("COIN", KeyEvent.KEYCODE_BUTTON_SELECT),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(38)
+            ).apply { bottomMargin = dp(7) }
         )
-        controls.addView(systemButtons, LinearLayout.LayoutParams(0, dp(100), 1f))
+        systemButtons.addView(
+            makeArcadeUtilityButton("START", KeyEvent.KEYCODE_BUTTON_START),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(38)
+            )
+        )
+        controls.addView(systemButtons, LinearLayout.LayoutParams(0, dp(96), 0.78f))
         return controls
     }
 
-    private fun addControlRow(parent: LinearLayout, vararg cells: Pair<String, Int>?) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        cells.forEach { cell ->
-            if (cell == null) {
-                row.addView(View(this), LinearLayout.LayoutParams(dp(48), dp(46)))
-            } else {
-                val button = makeGameButton(cell.first, cell.second)
-                row.addView(button, LinearLayout.LayoutParams(dp(48), dp(46)).apply {
-                    setMargins(dp(2), dp(2), dp(2), dp(2))
-                })
-            }
-        }
-        parent.addView(row)
-    }
-
-    private fun makeGameButton(label: String, keyCode: Int): Button {
-        return Button(this).apply {
+    private fun makeArcadeUtilityButton(label: String, keyCode: Int): View {
+        return TextView(this).apply {
             text = label
-            textSize = if (label.length > 1) 9f else 15f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
+            textSize = 9f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(226, 232, 235))
             typeface = Typeface.DEFAULT_BOLD
-            background = rounded(Color.rgb(43, 53, 64), 12)
-            setPadding(dp(2), 0, dp(2), 0)
+            isFocusable = true
+            contentDescription = label
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(75, 83, 89), Color.rgb(28, 33, 38), Color.rgb(12, 15, 18))
+            ).apply {
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), Color.rgb(112, 121, 126))
+            }
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        setTextColor(Color.rgb(105, 226, 218))
                         retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        setTextColor(Color.rgb(226, 232, 235))
                         retroView?.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
                         true
                     }
                     else -> true
                 }
             }
+        }
+    }
+
+    private inner class ArcadeButtonView(
+        private val buttonLabel: String,
+        private val keyCode: Int,
+        private val buttonColor: Int
+    ) : View(this@MainActivity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var isDown = false
+
+        init {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Tombol " + buttonLabel
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val desired = dp(49)
+            setMeasuredDimension(
+                resolveSize(desired, widthMeasureSpec),
+                resolveSize(desired, heightMeasureSpec)
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val side = minOf(width, height).toFloat()
+            if (side <= 0f) return
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = side * 0.46f
+            val pressScale = if (isDown) 0.94f else 1f
+
+            canvas.save()
+            canvas.scale(pressScale, pressScale, cx, cy)
+
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+            paint.color = Color.rgb(5, 8, 10)
+            canvas.drawCircle(cx, cy + radius * 0.11f, radius * 1.02f, paint)
+
+            paint.shader = RadialGradient(
+                cx - radius * 0.30f,
+                cy - radius * 0.40f,
+                radius * 1.65f,
+                intArrayOf(
+                    Color.rgb(250, 251, 248),
+                    Color.rgb(153, 162, 165),
+                    Color.rgb(56, 64, 69)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, radius, paint)
+            paint.shader = null
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = side * 0.025f
+            paint.color = Color.rgb(225, 231, 229)
+            canvas.drawCircle(cx, cy, radius * 0.86f, paint)
+            paint.style = Paint.Style.FILL
+
+            val buttonRadius = radius * 0.73f
+            paint.shader = RadialGradient(
+                cx - buttonRadius * 0.30f,
+                cy - buttonRadius * 0.40f,
+                buttonRadius * 1.55f,
+                intArrayOf(
+                    lighten(buttonColor, 1.62f),
+                    buttonColor,
+                    darken(buttonColor, 0.48f)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy + radius * 0.015f, buttonRadius, paint)
+            paint.shader = null
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = side * 0.018f
+            paint.color = darken(buttonColor, 0.38f)
+            canvas.drawCircle(cx, cy + radius * 0.015f, buttonRadius, paint)
+            paint.style = Paint.Style.FILL
+
+            paint.shader = LinearGradient(
+                cx,
+                cy - buttonRadius * 0.82f,
+                cx,
+                cy - buttonRadius * 0.03f,
+                Color.argb(145, 255, 255, 255),
+                Color.argb(0, 255, 255, 255),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawOval(
+                RectF(
+                    cx - buttonRadius * 0.62f,
+                    cy - buttonRadius * 0.77f,
+                    cx + buttonRadius * 0.62f,
+                    cy - buttonRadius * 0.08f
+                ),
+                paint
+            )
+            paint.shader = null
+
+            paint.color = Color.WHITE
+            paint.textAlign = Paint.Align.CENTER
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.textSize = side * 0.32f
+            paint.setShadowLayer(side * 0.018f, 0f, side * 0.02f, Color.BLACK)
+            val baseline = cy - (paint.ascent() + paint.descent()) / 2f
+            canvas.drawText(buttonLabel, cx, baseline, paint)
+            paint.clearShadowLayer()
+
+            canvas.restore()
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    isDown = true
+                    retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (isDown) retroView?.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
+                    isDown = false
+                    invalidate()
+                    performClick()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (isDown) retroView?.sendKeyEvent(KeyEvent.ACTION_UP, keyCode)
+                    isDown = false
+                    invalidate()
+                    return true
+                }
+            }
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
+
+        private fun lighten(color: Int, factor: Float): Int {
+            return Color.rgb(
+                (Color.red(color) * factor).toInt().coerceAtMost(255),
+                (Color.green(color) * factor).toInt().coerceAtMost(255),
+                (Color.blue(color) * factor).toInt().coerceAtMost(255)
+            )
+        }
+
+        private fun darken(color: Int, factor: Float): Int {
+            return Color.rgb(
+                (Color.red(color) * factor).toInt().coerceAtLeast(0),
+                (Color.green(color) * factor).toInt().coerceAtLeast(0),
+                (Color.blue(color) * factor).toInt().coerceAtLeast(0)
+            )
+        }
+    }
+
+    private inner class ArcadeJoystickView : View(this@MainActivity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var activeKeys: Set<Int> = emptySet()
+        private var offsetX = 0f
+        private var offsetY = 0f
+
+        init {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Joystick arah permainan"
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val desired = dp(136)
+            setMeasuredDimension(
+                resolveSize(desired, widthMeasureSpec),
+                resolveSize(desired, heightMeasureSpec)
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val side = minOf(width, height).toFloat()
+            if (side <= 0f) return
+            val cx = width / 2f
+            val cy = height / 2f
+            val plateRadius = side * 0.46f
+
+            paint.shader = LinearGradient(
+                cx,
+                cy - plateRadius,
+                cx,
+                cy + plateRadius,
+                intArrayOf(Color.rgb(222, 226, 222), Color.rgb(91, 101, 106), Color.rgb(42, 49, 54)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(
+                RectF(
+                    cx - plateRadius,
+                    cy - plateRadius,
+                    cx + plateRadius,
+                    cy + plateRadius
+                ),
+                side * 0.09f,
+                side * 0.09f,
+                paint
+            )
+            paint.shader = null
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = side * 0.018f
+            paint.color = Color.rgb(235, 238, 233)
+            canvas.drawRoundRect(
+                RectF(
+                    cx - plateRadius * 0.94f,
+                    cy - plateRadius * 0.94f,
+                    cx + plateRadius * 0.94f,
+                    cy + plateRadius * 0.94f
+                ),
+                side * 0.08f,
+                side * 0.08f,
+                paint
+            )
+            paint.style = Paint.Style.FILL
+
+            drawScrew(canvas, cx - plateRadius * 0.78f, cy - plateRadius * 0.78f, side)
+            drawScrew(canvas, cx + plateRadius * 0.78f, cy - plateRadius * 0.78f, side)
+            drawScrew(canvas, cx - plateRadius * 0.78f, cy + plateRadius * 0.78f, side)
+            drawScrew(canvas, cx + plateRadius * 0.78f, cy + plateRadius * 0.78f, side)
+
+            val baseRadius = side * 0.365f
+            paint.shader = RadialGradient(
+                cx - baseRadius * 0.25f,
+                cy - baseRadius * 0.30f,
+                baseRadius * 1.55f,
+                intArrayOf(Color.rgb(233, 236, 232), Color.rgb(100, 109, 113), Color.rgb(25, 30, 34)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, baseRadius, paint)
+            paint.shader = null
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = side * 0.025f
+            paint.color = Color.rgb(26, 31, 35)
+            canvas.drawCircle(cx, cy, baseRadius * 0.84f, paint)
+            paint.style = Paint.Style.FILL
+
+            paint.shader = RadialGradient(
+                cx - baseRadius * 0.2f,
+                cy - baseRadius * 0.2f,
+                baseRadius,
+                intArrayOf(Color.rgb(72, 81, 86), Color.rgb(27, 33, 38), Color.rgb(8, 11, 14)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, baseRadius * 0.79f, paint)
+            paint.shader = null
+
+            drawArrow(canvas, cx, cy - baseRadius * 0.72f, side * 0.065f, KeyEvent.KEYCODE_DPAD_UP)
+            drawArrow(canvas, cx, cy + baseRadius * 0.72f, side * 0.065f, KeyEvent.KEYCODE_DPAD_DOWN)
+            drawArrow(canvas, cx - baseRadius * 0.72f, cy, side * 0.065f, KeyEvent.KEYCODE_DPAD_LEFT)
+            drawArrow(canvas, cx + baseRadius * 0.72f, cy, side * 0.065f, KeyEvent.KEYCODE_DPAD_RIGHT)
+
+            val knobX = cx + offsetX * side * 0.12f
+            val knobY = cy + offsetY * side * 0.12f
+            val knobRadius = side * 0.205f
+            paint.shader = RadialGradient(
+                knobX - knobRadius * 0.36f,
+                knobY - knobRadius * 0.42f,
+                knobRadius * 1.58f,
+                intArrayOf(Color.rgb(255, 120, 113), Color.rgb(205, 35, 38), Color.rgb(75, 9, 12)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(knobX, knobY + side * 0.015f, knobRadius, paint)
+            paint.shader = null
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = side * 0.018f
+            paint.color = Color.rgb(66, 21, 23)
+            canvas.drawCircle(knobX, knobY + side * 0.015f, knobRadius, paint)
+            paint.style = Paint.Style.FILL
+
+            paint.shader = LinearGradient(
+                knobX,
+                knobY - knobRadius * 0.80f,
+                knobX,
+                knobY - knobRadius * 0.05f,
+                Color.argb(150, 255, 255, 255),
+                Color.argb(0, 255, 255, 255),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawOval(
+                RectF(
+                    knobX - knobRadius * 0.58f,
+                    knobY - knobRadius * 0.76f,
+                    knobX + knobRadius * 0.58f,
+                    knobY - knobRadius * 0.10f
+                ),
+                paint
+            )
+            paint.shader = null
+        }
+
+        private fun drawScrew(canvas: Canvas, x: Float, y: Float, side: Float) {
+            paint.shader = null
+            paint.color = Color.rgb(49, 56, 61)
+            canvas.drawCircle(x, y, side * 0.034f, paint)
+            paint.color = Color.rgb(209, 214, 211)
+            canvas.drawCircle(x, y, side * 0.023f, paint)
+            paint.color = Color.rgb(75, 82, 86)
+            paint.strokeWidth = side * 0.009f
+            canvas.drawLine(x - side * 0.014f, y, x + side * 0.014f, y, paint)
+        }
+
+        private fun drawArrow(
+            canvas: Canvas,
+            cx: Float,
+            cy: Float,
+            arrowSize: Float,
+            keyCode: Int
+        ) {
+            val path = Path()
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    path.moveTo(cx, cy - arrowSize)
+                    path.lineTo(cx - arrowSize * 0.72f, cy + arrowSize * 0.60f)
+                    path.lineTo(cx + arrowSize * 0.72f, cy + arrowSize * 0.60f)
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    path.moveTo(cx, cy + arrowSize)
+                    path.lineTo(cx - arrowSize * 0.72f, cy - arrowSize * 0.60f)
+                    path.lineTo(cx + arrowSize * 0.72f, cy - arrowSize * 0.60f)
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    path.moveTo(cx - arrowSize, cy)
+                    path.lineTo(cx + arrowSize * 0.60f, cy - arrowSize * 0.72f)
+                    path.lineTo(cx + arrowSize * 0.60f, cy + arrowSize * 0.72f)
+                }
+                else -> {
+                    path.moveTo(cx + arrowSize, cy)
+                    path.lineTo(cx - arrowSize * 0.60f, cy - arrowSize * 0.72f)
+                    path.lineTo(cx - arrowSize * 0.60f, cy + arrowSize * 0.72f)
+                }
+            }
+            path.close()
+            paint.color = if (activeKeys.contains(keyCode)) {
+                Color.rgb(105, 226, 218)
+            } else {
+                Color.rgb(180, 188, 190)
+            }
+            canvas.drawPath(path, paint)
+        }
+
+        private fun updateTouch(x: Float, y: Float) {
+            val side = minOf(width, height).toFloat()
+            if (side <= 0f) return
+            val dx = ((x - width / 2f) / (side * 0.34f)).coerceIn(-1f, 1f)
+            val dy = ((y - height / 2f) / (side * 0.34f)).coerceIn(-1f, 1f)
+            val nextKeys = mutableSetOf<Int>()
+            if (dx < -0.20f) nextKeys.add(KeyEvent.KEYCODE_DPAD_LEFT)
+            if (dx > 0.20f) nextKeys.add(KeyEvent.KEYCODE_DPAD_RIGHT)
+            if (dy < -0.20f) nextKeys.add(KeyEvent.KEYCODE_DPAD_UP)
+            if (dy > 0.20f) nextKeys.add(KeyEvent.KEYCODE_DPAD_DOWN)
+
+            (activeKeys - nextKeys).forEach {
+                retroView?.sendKeyEvent(KeyEvent.ACTION_UP, it)
+            }
+            (nextKeys - activeKeys).forEach {
+                retroView?.sendKeyEvent(KeyEvent.ACTION_DOWN, it)
+            }
+            activeKeys = nextKeys
+            offsetX = dx
+            offsetY = dy
+            invalidate()
+        }
+
+        private fun releaseAll() {
+            activeKeys.forEach {
+                retroView?.sendKeyEvent(KeyEvent.ACTION_UP, it)
+            }
+            activeKeys = emptySet()
+            offsetX = 0f
+            offsetY = 0f
+            invalidate()
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    updateTouch(event.x, event.y)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                    releaseAll()
+                    performClick()
+                    return true
+                }
+            }
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
         }
     }
 
