@@ -440,28 +440,27 @@ class MainActivity : AppCompatActivity() {
         val view = retroView ?: return
         if (stateOperationInProgress) return
         val destination = stateFile(slot)
+        val temporary = File(stateDirectory, "${destination.name}.tmp")
         stateOperationInProgress = true
         Toast.makeText(this, "Menyimpan state...", Toast.LENGTH_SHORT).show()
 
         Thread {
             val message = try {
-                val bytes = view.serializeState()
-                if (bytes.isEmpty()) {
-                    throw IllegalStateException("Core belum siap atau tidak mendukung save state.")
-                }
-                if (bytes.size > 128 * 1024 * 1024) {
-                    throw IllegalStateException("Ukuran state melewati batas aman 128 MB.")
+                temporary.delete()
+                val saved = view.serializeStateToFile(temporary.absolutePath)
+                if (!saved || !temporary.isFile || temporary.length() == 0L) {
+                    throw IllegalStateException(
+                        "FBNeo tidak berhasil menulis state. Periksa log native untuk detail."
+                    )
                 }
 
-                val temporary = File(stateDirectory, "${destination.name}.tmp")
-                temporary.writeBytes(bytes)
                 if (!temporary.renameTo(destination)) {
                     temporary.copyTo(destination, overwrite = true)
                     temporary.delete()
                 }
                 "State berhasil disimpan ke Slot $slot."
             } catch (error: Throwable) {
-                File(stateDirectory, "${destination.name}.tmp").delete()
+                temporary.delete()
                 "Gagal menyimpan state: ${error.message ?: error.javaClass.simpleName}"
             }
 
@@ -491,7 +490,7 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Memuat state...", Toast.LENGTH_SHORT).show()
         Thread {
             val message = try {
-                val loaded = view.unserializeState(file.readBytes())
+                val loaded = view.unserializeStateFromFile(file.absolutePath)
                 if (loaded) {
                     "State Slot $slot berhasil dimuat."
                 } else {
