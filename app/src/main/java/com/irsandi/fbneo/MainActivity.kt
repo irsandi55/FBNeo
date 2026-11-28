@@ -23,6 +23,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ArrayAdapter
+import android.widget.AdapterView
+import android.widget.Spinner
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -39,8 +42,10 @@ import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.ViewportAlignment
+import com.swordfish.libretrodroid.Variable
 import java.io.File
 import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlin.math.abs
 
 private const val MAX_SCAN_DEPTH = 10
@@ -69,6 +74,7 @@ class MainActivity : AppCompatActivity() {
 
     private var controlScale = 1.0f
     private var controlOpacity = 0.86f
+    private var controlPreset = "standard"
     private var displayZoom = 1.0f
     private var displayOffsetX = 0.0f
     private var displayOffsetY = 0.0f
@@ -118,10 +124,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val cheatPackPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importCheatPack(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controlScale = controlPreferences.getFloat("scale", 1.0f).coerceIn(0.75f, 1.25f)
         controlOpacity = controlPreferences.getFloat("opacity", 0.86f).coerceIn(0.35f, 1.0f)
+        controlPreset = controlPreferences.getString("control_preset", "standard") ?: "standard"
         displayZoom = controlPreferences.getFloat("video_zoom", 1.0f).coerceIn(0.75f, 1.75f)
         displayOffsetX = controlPreferences.getFloat("video_x", 0.0f).coerceIn(-0.30f, 0.30f)
         displayOffsetY = controlPreferences.getFloat("video_y", 0.0f).coerceIn(-0.30f, 0.30f)
@@ -291,6 +302,12 @@ class MainActivity : AppCompatActivity() {
             "Pengaturan kontrol"
         ) { showControlSettings() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
             setMargins(dp(1), 0, dp(2), 0)
+        })
+        toolbar.addView(makeIconButton(
+            android.R.drawable.ic_menu_search,
+            "Cheat game"
+        ) { showCheatManager() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            setMargins(dp(1), 0, dp(1), 0)
         })
         screen.addView(toolbar)
 
@@ -595,6 +612,211 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun showCheatManager() {
+        val view = retroView
+        if (view == null) {
+            Toast.makeText(this, "Mulai game terlebih dahulu.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val cheatVariables = try {
+            view.getVariables()
+                .filter { variable ->
+                    val key = variable.key.orEmpty()
+                    val description = variable.description.orEmpty()
+                    key.contains("cheat", ignoreCase = true) ||
+                        description.substringBefore(';').contains("cheat", ignoreCase = true)
+                }
+                .sortedBy { it.description.orEmpty().substringBefore(';').lowercase(Locale.ROOT) }
+        } catch (error: Exception) {
+            android.util.Log.e("FBNeoCheats", "Gagal membaca opsi cheat", error)
+            emptyList()
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+
+        val intro = if (cheatVariables.isEmpty()) {
+            "Belum ada cheat yang tersedia untuk game ini. Database cheat harus berisi file .ini dengan nama pendek game yang sesuai. Kamu bisa memasang paket ZIP milikmu dari tombol di bawah."
+        } else {
+            "Pilih nilai cheat untuk mengaktifkan atau menonaktifkannya. Perubahan diterapkan saat game berjalan."
+        }
+        content.addView(makeText(intro, 12f, Color.rgb(184, 196, 204)).apply {
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        cheatVariables.forEach { variable ->
+            val key = variable.key ?: return@forEach
+            val description = variable.description.orEmpty()
+            val label = description.substringBefore(';')
+                .substringAfter(": ")
+                .ifBlank { key }
+            val choices = description.substringAfter(';', "")
+                .split('|')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            if (choices.isEmpty()) return@forEach
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(5), 0, dp(5))
+            }
+            row.addView(makeText(label, 13f, Color.WHITE, true))
+            val spinner = Spinner(this)
+            spinner.adapter = ArrayAdapter(
+                this,
+                android.R.layout.simple_spinner_item,
+                choices
+            ).also { adapter ->
+                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            val currentValue = variable.value.orEmpty()
+            spinner.setSelection(choices.indexOf(currentValue).coerceAtLeast(0))
+            var firstSelection = true
+            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?,
+                    item: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    if (firstSelection) {
+                        firstSelection = false
+                        return
+                    }
+                    val selectedValue = choices.getOrNull(position) ?: return
+                    if (selectedValue == currentValue) return
+                    try {
+                        view.updateVariables(
+                            Variable(
+                                key = key,
+                                value = selectedValue,
+                                description = description
+                            )
+                        )
+                    } catch (error: Exception) {
+                        android.util.Log.e("FBNeoCheats", "Gagal mengubah opsi $key", error)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Gagal mengubah cheat ini.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            row.addView(spinner)
+            content.addView(row)
+        }
+
+        content.addView(makeActionButton(
+            "Impor database cheat dari ZIP",
+            android.R.drawable.ic_menu_upload,
+            false
+        ) {
+            cheatPackPicker.launch(
+                arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+            )
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(content)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Cheat - " + (currentRom?.nameWithoutExtension ?: "Game"))
+            .setView(scroll)
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
+
+    private fun importCheatPack(uri: Uri) {
+        Thread {
+            var imported = 0
+            var skipped = 0
+            var totalBytes = 0L
+            var entryCount = 0
+            var failed = false
+            val cheatDirectory = File(filesDir, "system/fbneo/cheats").apply { mkdirs() }
+
+            try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    ZipInputStream(input.buffered()).use { zip ->
+                        var entry = zip.nextEntry
+                        while (entry != null) {
+                            entryCount++
+                            if (entryCount > 5000) throw IllegalStateException("Terlalu banyak file di dalam ZIP")
+
+                            val baseName = entry.name.substringAfterLast('/')
+                            val lowerName = baseName.lowercase(Locale.ROOT)
+                            val supported = !entry.isDirectory &&
+                                (lowerName.endsWith(".ini") || lowerName == "cheat.dat")
+                            val safeName = baseName
+                                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                .trim('.', '_')
+                                .ifBlank { "" }
+
+                            val destination = if (supported && safeName.isNotBlank()) {
+                                File(cheatDirectory, safeName)
+                            } else null
+                            val temporary = destination?.let { File(cheatDirectory, it.name + ".importing") }
+                            val output = temporary?.outputStream()
+
+                            try {
+                                val buffer = ByteArray(8192)
+                                var fileBytes = 0L
+                                while (true) {
+                                    val count = zip.read(buffer)
+                                    if (count < 0) break
+                                    totalBytes += count
+                                    fileBytes += count
+                                    if (totalBytes > 96L * 1024L * 1024L) {
+                                        throw IllegalStateException("Ukuran database setelah diekstrak terlalu besar")
+                                    }
+                                    if (fileBytes > 2L * 1024L * 1024L) {
+                                        throw IllegalStateException("Satu file database melebihi batas ukuran")
+                                    }
+                                    output?.write(buffer, 0, count)
+                                }
+                            } finally {
+                                output?.close()
+                            }
+
+                            if (destination != null && temporary != null) {
+                                if (temporary.length() > 0L && temporary.renameTo(destination)) {
+                                    imported++
+                                } else {
+                                    temporary.delete()
+                                    skipped++
+                                }
+                            }
+                            zip.closeEntry()
+                            entry = zip.nextEntry
+                        }
+                    }
+                } ?: throw IllegalStateException("File ZIP tidak dapat dibaca")
+            } catch (error: Exception) {
+                failed = true
+                android.util.Log.e("FBNeoCheats", "Gagal mengimpor paket cheat", error)
+            }
+
+            runOnUiThread {
+                val message = if (failed) {
+                    "Impor database cheat tidak selesai. Periksa file ZIP dan coba lagi."
+                } else {
+                    "Database cheat dipasang: $imported file, dilewati: $skipped. Tutup lalu buka ulang game agar daftar cheat dimuat."
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
     private fun importRom(uri: Uri) {
         try {
             val displayName = contentResolver.query(
@@ -762,59 +984,105 @@ class MainActivity : AppCompatActivity() {
         )
 
         val facePanel = FrameLayout(this)
-        val faceGrid = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+        if (controlPreset == "neogeo") {
+            val faceRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            faceRow.addView(
+                createArcadeButton("A", Color.rgb(22, 177, 211)),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(1), dp(1), dp(2), dp(1))
+                }
+            )
+            faceRow.addView(
+                createArcadeButton("B", Color.rgb(202, 45, 48)),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(1), dp(1), dp(2), dp(1))
+                }
+            )
+            faceRow.addView(
+                createArcadeButton("X", Color.rgb(232, 174, 47), "C"),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(1), dp(1), dp(2), dp(1))
+                }
+            )
+            faceRow.addView(
+                createArcadeButton("Y", Color.rgb(57, 174, 103), "D"),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(1), dp(1), dp(1), dp(1))
+                }
+            )
+            facePanel.addView(faceRow, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(2) })
+            addDragHandle(facePanel, "TOMBOL NEO GEO", "actions")
+            addControlPanel(
+                overlay,
+                "actions",
+                facePanel,
+                FrameLayout.LayoutParams(dp(216), dp(79), Gravity.BOTTOM or Gravity.END).apply {
+                    rightMargin = dp(8)
+                    bottomMargin = dp(8)
+                }
+            )
+        } else {
+            val faceGrid = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            topRow.addView(
+                createArcadeButton("Y", Color.rgb(22, 177, 211)),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(1), dp(1), dp(2), dp(1))
+                }
+            )
+            topRow.addView(
+                createArcadeButton("X", Color.rgb(202, 45, 48)),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(2), dp(1), dp(1), dp(1))
+                }
+            )
+            faceGrid.addView(topRow)
+            val bottomRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            bottomRow.addView(
+                createArcadeButton("B", Color.rgb(202, 45, 48)),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(1), dp(1), dp(2), dp(1))
+                }
+            )
+            bottomRow.addView(
+                createArcadeButton("A", Color.rgb(22, 177, 211)),
+                LinearLayout.LayoutParams(dp(49), dp(49)).apply {
+                    setMargins(dp(2), dp(1), dp(1), dp(1))
+                }
+            )
+            faceGrid.addView(bottomRow)
+            facePanel.addView(faceGrid, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply { topMargin = dp(22) })
+            addDragHandle(facePanel, "TOMBOL", "actions")
+            addControlPanel(
+                overlay,
+                "actions",
+                facePanel,
+                FrameLayout.LayoutParams(dp(116), dp(132), Gravity.BOTTOM or Gravity.END).apply {
+                    rightMargin = dp(8)
+                    bottomMargin = dp(8)
+                }
+            )
         }
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        topRow.addView(
-            createArcadeButton("Y", Color.rgb(22, 177, 211)),
-            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(1), dp(1), dp(2), dp(1))
-            }
-        )
-        topRow.addView(
-            createArcadeButton("X", Color.rgb(202, 45, 48)),
-            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(2), dp(1), dp(1), dp(1))
-            }
-        )
-        faceGrid.addView(topRow)
-        val bottomRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        bottomRow.addView(
-            createArcadeButton("B", Color.rgb(202, 45, 48)),
-            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(1), dp(1), dp(2), dp(1))
-            }
-        )
-        bottomRow.addView(
-            createArcadeButton("A", Color.rgb(22, 177, 211)),
-            LinearLayout.LayoutParams(dp(49), dp(49)).apply {
-                setMargins(dp(2), dp(1), dp(1), dp(1))
-            }
-        )
-        faceGrid.addView(bottomRow)
-        facePanel.addView(faceGrid, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(22) })
-        addDragHandle(facePanel, "TOMBOL", "actions")
-        addControlPanel(
-            overlay,
-            "actions",
-            facePanel,
-            FrameLayout.LayoutParams(dp(116), dp(132), Gravity.BOTTOM or Gravity.END).apply {
-                rightMargin = dp(8)
-                bottomMargin = dp(8)
-            }
-        )
 
         val utilityPanel = FrameLayout(this)
         val utilityRow = LinearLayout(this).apply {
@@ -852,9 +1120,13 @@ class MainActivity : AppCompatActivity() {
         return overlay
     }
 
-    private fun createArcadeButton(label: String, color: Int): ArcadeButtonView {
+    private fun createArcadeButton(
+        label: String,
+        color: Int,
+        displayLabel: String = label
+    ): ArcadeButtonView {
         val view = ArcadeButtonView(
-            label,
+            displayLabel,
             buttonMapping[label] ?: KeyEvent.KEYCODE_BUTTON_A,
             color
         )
@@ -1120,6 +1392,14 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
         content.addView(makeActionButton(
+            "Preset tombol: " + controlPresetLabel(),
+            android.R.drawable.ic_menu_sort_by_size,
+            false
+        ) { showControlPresetDialog() }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        content.addView(makeActionButton(
             "Pemetaan tombol",
             android.R.drawable.ic_menu_preferences,
             false
@@ -1316,16 +1596,58 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun controlPresetLabel(): String =
+        if (controlPreset == "neogeo") "Neo Geo (A B C D)" else "Standar (A B X Y)"
+
+    private fun showControlPresetDialog() {
+        val labels = arrayOf(
+            "Standar - empat tombol bentuk diamond",
+            "Neo Geo - empat tombol sejajar A B C D"
+        )
+        val selected = if (controlPreset == "neogeo") 1 else 0
+        AlertDialog.Builder(this)
+            .setTitle("Preset tombol")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                controlPreset = if (which == 1) "neogeo" else "standard"
+                controlPreferences.edit().putString("control_preset", controlPreset).apply()
+                resetControlPositions()
+                rebuildControlOverlay()
+                dialog.dismiss()
+                showControlSettings()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun rebuildControlOverlay() {
+        val oldOverlay = controlOverlay ?: return
+        val index = gameContainer.indexOfChild(oldOverlay)
+        if (index >= 0) gameContainer.removeViewAt(index)
+        val overlay = buildControls()
+        controlOverlay = overlay
+        gameContainer.addView(overlay, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+    }
+
     private fun showButtonMappingDialog() {
-        val labels = arrayOf("A", "B", "X", "Y")
+        val displayLabels = if (controlPreset == "neogeo") {
+            arrayOf("A", "B", "C", "D")
+        } else {
+            arrayOf("A", "B", "X", "Y")
+        }
+        val internalLabels = arrayOf("A", "B", "X", "Y")
         AlertDialog.Builder(this)
             .setTitle("Pilih tombol virtual")
-            .setItems(labels) { _, index -> choosePhysicalButton(labels[index]) }
+            .setItems(displayLabels) { _, index ->
+                choosePhysicalButton(internalLabels[index], displayLabels[index])
+            }
             .setNegativeButton("Tutup", null)
             .show()
     }
 
-    private fun choosePhysicalButton(label: String) {
+    private fun choosePhysicalButton(label: String, displayLabel: String = label) {
         val optionNames = arrayOf("A", "B", "X", "Y", "L1", "R1", "L2", "R2")
         val optionCodes = intArrayOf(
             KeyEvent.KEYCODE_BUTTON_A,
@@ -1340,7 +1662,7 @@ class MainActivity : AppCompatActivity() {
         val current = buttonMapping[label] ?: KeyEvent.KEYCODE_BUTTON_A
         val selected = optionCodes.indexOf(current).coerceAtLeast(0)
         AlertDialog.Builder(this)
-            .setTitle("Pemetaan tombol " + label)
+            .setTitle("Pemetaan tombol " + displayLabel)
             .setSingleChoiceItems(optionNames, selected) { dialog, which ->
                 val keyCode = optionCodes[which]
                 buttonMapping[label] = keyCode
