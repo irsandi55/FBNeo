@@ -620,6 +620,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         val cheatVariables = try {
+            val allVariables = view.getVariables()
+            val restored = allVariables.mapNotNull { variable ->
+                val key = variable.key ?: return@mapNotNull null
+                val description = variable.description.orEmpty()
+                val saved = controlPreferences.getString("cheat_option_" + key, null)
+                    ?: return@mapNotNull null
+                val allowed = description.substringAfter(';', "")
+                    .split('|')
+                    .map { it.trim() }
+                if (saved in allowed) Variable(key, saved, description) else null
+            }
+            if (restored.isNotEmpty()) {
+                view.updateVariables(*restored.toTypedArray())
+            }
             view.getVariables()
                 .filter { variable ->
                     val key = variable.key.orEmpty()
@@ -673,7 +687,7 @@ class MainActivity : AppCompatActivity() {
             ).also { adapter ->
                 adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
-            val currentValue = variable.value.orEmpty()
+            var currentValue = variable.value.orEmpty()
             spinner.setSelection(choices.indexOf(currentValue).coerceAtLeast(0))
             var firstSelection = true
             spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -698,6 +712,10 @@ class MainActivity : AppCompatActivity() {
                                 description = description
                             )
                         )
+                        currentValue = selectedValue
+                        controlPreferences.edit()
+                            .putString("cheat_option_" + key, selectedValue)
+                            .apply()
                     } catch (error: Exception) {
                         android.util.Log.e("FBNeoCheats", "Gagal mengubah opsi $key", error)
                         Toast.makeText(
@@ -760,6 +778,7 @@ class MainActivity : AppCompatActivity() {
                             val safeName = baseName
                                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
                                 .trim('.', '_')
+                                .lowercase(Locale.ROOT)
                                 .ifBlank { "" }
 
                             val destination = if (supported && safeName.isNotBlank()) {
@@ -779,7 +798,12 @@ class MainActivity : AppCompatActivity() {
                                     if (totalBytes > 96L * 1024L * 1024L) {
                                         throw IllegalStateException("Ukuran database setelah diekstrak terlalu besar")
                                     }
-                                    if (fileBytes > 2L * 1024L * 1024L) {
+                                    val fileLimit = if (lowerName == "cheat.dat") {
+                                        32L * 1024L * 1024L
+                                    } else {
+                                        2L * 1024L * 1024L
+                                    }
+                                    if (fileBytes > fileLimit) {
                                         throw IllegalStateException("Satu file database melebihi batas ukuran")
                                     }
                                     output?.write(buffer, 0, count)
@@ -789,8 +813,14 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             if (destination != null && temporary != null) {
-                                if (temporary.length() > 0L && temporary.renameTo(destination)) {
-                                    imported++
+                                if (temporary.isFile && temporary.length() > 0L) {
+                                    if (destination.exists()) destination.delete()
+                                    if (temporary.renameTo(destination)) {
+                                        imported++
+                                    } else {
+                                        temporary.delete()
+                                        skipped++
+                                    }
                                 } else {
                                     temporary.delete()
                                     skipped++
