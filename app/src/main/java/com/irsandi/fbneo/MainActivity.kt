@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
 
     private var retroView: GLRetroView? = null
     private var currentRom: File? = null
+    private var stateOperationInProgress = false
 
     private val romDirectory: File
         get() = File(filesDir, "roms").apply { mkdirs() }
@@ -327,8 +328,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             refreshRomList()
-            Toast.makeText(this, "ROM ditambahkan: ${target.name}", Toast.LENGTH_SHORT).show()
-            startEmulator(target)
+            Toast.makeText(
+                this,
+                "ROM ditambahkan. Ketuk nama game di daftar untuk mulai bermain.",
+                Toast.LENGTH_LONG
+            ).show()
         } catch (error: Exception) {
             Toast.makeText(
                 this,
@@ -434,49 +438,76 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveState(slot: Int) {
         val view = retroView ?: return
-        try {
-            val bytes = view.serializeState()
-            if (bytes.isEmpty()) {
-                throw IllegalStateException("Core tidak menghasilkan data state.")
+        if (stateOperationInProgress) return
+        val destination = stateFile(slot)
+        stateOperationInProgress = true
+        Toast.makeText(this, "Menyimpan state...", Toast.LENGTH_SHORT).show()
+
+        Thread {
+            val message = try {
+                val bytes = view.serializeState()
+                if (bytes.isEmpty()) {
+                    throw IllegalStateException("Core belum siap atau tidak mendukung save state.")
+                }
+                if (bytes.size > 128 * 1024 * 1024) {
+                    throw IllegalStateException("Ukuran state melewati batas aman 128 MB.")
+                }
+
+                val temporary = File(stateDirectory, "${destination.name}.tmp")
+                temporary.writeBytes(bytes)
+                if (!temporary.renameTo(destination)) {
+                    temporary.copyTo(destination, overwrite = true)
+                    temporary.delete()
+                }
+                "State berhasil disimpan ke Slot $slot."
+            } catch (error: Throwable) {
+                File(stateDirectory, "${destination.name}.tmp").delete()
+                "Gagal menyimpan state: ${error.message ?: error.javaClass.simpleName}"
             }
-            val destination = stateFile(slot)
-            val temporary = File(stateDirectory, "${destination.name}.tmp")
-            temporary.writeBytes(bytes)
-            if (!temporary.renameTo(destination)) {
-                temporary.copyTo(destination, overwrite = true)
-                temporary.delete()
+
+            runOnUiThread {
+                stateOperationInProgress = false
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
             }
-            Toast.makeText(this, "State disimpan ke Slot $slot.", Toast.LENGTH_SHORT).show()
-        } catch (error: Exception) {
-            Toast.makeText(
-                this,
-                "Gagal menyimpan state: ${error.message ?: "fitur tidak didukung core"}",
-                Toast.LENGTH_LONG
-            ).show()
-        }
+        }.start()
     }
 
     private fun loadState(slot: Int) {
         val view = retroView ?: return
+        if (stateOperationInProgress) return
         val file = stateFile(slot)
         if (!file.isFile || file.length() == 0L) {
             Toast.makeText(this, "Slot $slot belum memiliki state.", Toast.LENGTH_SHORT).show()
             return
         }
-        try {
-            val loaded = view.unserializeState(file.readBytes())
-            if (loaded) {
-                Toast.makeText(this, "State Slot $slot berhasil dimuat.", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "State tidak cocok atau tidak dapat dimuat.", Toast.LENGTH_LONG).show()
-            }
-        } catch (error: Exception) {
-            Toast.makeText(
-                this,
-                "Gagal memuat state: ${error.message ?: "data state tidak valid"}",
-                Toast.LENGTH_LONG
-            ).show()
+        if (file.length() > 128L * 1024L * 1024L) {
+            Toast.makeText(this, "File state terlalu besar dan ditolak.", Toast.LENGTH_LONG).show()
+            return
         }
+
+        stateOperationInProgress = true
+        Toast.makeText(this, "Memuat state...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val message = try {
+                val loaded = view.unserializeState(file.readBytes())
+                if (loaded) {
+                    "State Slot $slot berhasil dimuat."
+                } else {
+                    "Core menolak state ini. Game tetap berjalan."
+                }
+            } catch (error: Throwable) {
+                "Gagal memuat state: ${error.message ?: error.javaClass.simpleName}"
+            }
+
+            runOnUiThread {
+                stateOperationInProgress = false
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun buildControls(): View {
