@@ -6,14 +6,6 @@ pluginManagement {
     }
 }
 
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-
 rootProject.name = 'FBNeo-Android'
 include ':app', ':libretrodroid'
 project(':libretrodroid').projectDir = file('third_party/LibretroDroid/libretrodroid')
