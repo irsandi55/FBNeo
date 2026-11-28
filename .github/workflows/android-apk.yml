@@ -67,6 +67,108 @@ jobs:
                   raise SystemExit("LibretroDroid lifecycle patch did not match expected source")
               source = source.replace(old, new, 1)
           path.write_text(source)
+
+          # Harden the native save-state bridge: validate state size, check the
+          # core return value, and release the allocated native buffer.
+          core_path = Path("third_party/LibretroDroid/libretrodroid/src/main/cpp/libretrodroid.cpp")
+          core = core_path.read_text()
+          core = core.replace("#include <jni.h>", "#include <jni.h>\\n#include <new>\\n#include <stdexcept>", 1)
+          old_core = """    size_t size = core->retro_serialize_size();
+              auto data = new int8_t[size];
+
+              core->retro_serialize(data, size);
+
+              return std::pair(data, size);"""
+          new_core = """    size_t size = core->retro_serialize_size();
+              constexpr size_t maxStateSize = 128U * 1024U * 1024U;
+              if (size == 0 || size > maxStateSize) {
+                  throw std::runtime_error("Invalid or unsupported save-state size");
+              }
+
+              auto data = new (std::nothrow) int8_t[size];
+              if (data == nullptr) {
+                  throw std::runtime_error("Unable to allocate save-state buffer");
+              }
+
+              if (!core->retro_serialize(data, size)) {
+                  delete[] data;
+                  throw std::runtime_error("FBNeo failed to serialize the current game");
+              }
+
+              return std::pair(data, size);"""
+          if old_core not in core:
+              raise SystemExit("Could not locate LibretroDroid native serializer")
+          core = core.replace(old_core, new_core, 1)
+          core_path.write_text(core)
+
+          jni_path = Path("third_party/LibretroDroid/libretrodroid/src/main/cpp/libretrodroidjni.cpp")
+          jni = jni_path.read_text()
+          jni = jni.replace("#include <memory>", "#include <memory>\\n#include <limits>\\n#include <stdexcept>", 1)
+          old_jni = """        auto [data, size] = LibretroDroid::getInstance().serializeState();
+
+                  jbyteArray result = env->NewByteArray(size);
+                  env->SetByteArrayRegion(result, 0, size, data);
+
+                  return result;"""
+          new_jni = """        auto [data, size] = LibretroDroid::getInstance().serializeState();
+                  std::unique_ptr<int8_t[]> stateBuffer(data);
+
+                  if (size > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+                      throw std::runtime_error("Save-state data exceeds the JNI array limit");
+                  }
+
+                  jbyteArray result = env->NewByteArray(static_cast<jsize>(size));
+                  if (result == nullptr) {
+                      return nullptr;
+                  }
+
+                  env->SetByteArrayRegion(
+                      result,
+                      0,
+                      static_cast<jsize>(size),
+                      reinterpret_cast<const jbyte*>(stateBuffer.get())
+                  );
+                  if (env->ExceptionCheck()) {
+                      return nullptr;
+                  }
+
+                  return result;"""
+          if old_jni not in jni:
+              raise SystemExit("Could not locate LibretroDroid JNI serializer")
+          jni = jni.replace(old_jni, new_jni, 1)
+          jni_path.write_text(jni)
+
+          # Do not call native state APIs until the game and render loop are ready.
+          view_path = Path("third_party/LibretroDroid/libretrodroid/src/main/java/com/swordfish/libretrodroid/GLRetroView.kt")
+          view_source = view_path.read_text()
+          old_save = """    fun serializeState(useEmulationThread: Boolean = true): ByteArray {
+                  return runOnEmulationThread(useEmulationThread) {
+                      LibretroDroid.serializeState()
+                  }
+              }"""
+          new_save = """    fun serializeState(useEmulationThread: Boolean = true): ByteArray {
+                  return runOnEmulationThread(useEmulationThread) {
+                      check(isGameLoaded && isEmulationReady) { "Game is not ready for save state" }
+                      LibretroDroid.serializeState()
+                  }
+              }"""
+          old_load = """    fun unserializeState(data: ByteArray, useEmulationThread: Boolean = true): Boolean {
+                  return runOnEmulationThread(useEmulationThread) {
+                      LibretroDroid.unserializeState(data)
+                  }
+              }"""
+          new_load = """    fun unserializeState(data: ByteArray, useEmulationThread: Boolean = true): Boolean {
+                  return runOnEmulationThread(useEmulationThread) {
+                      check(isGameLoaded && isEmulationReady) { "Game is not ready for load state" }
+                      check(data.isNotEmpty() && data.size <= 128 * 1024 * 1024) { "Invalid save-state data size" }
+                      LibretroDroid.unserializeState(data)
+                  }
+              }"""
+          if old_save not in view_source or old_load not in view_source:
+              raise SystemExit("Could not locate LibretroDroid Kotlin state methods")
+          view_source = view_source.replace(old_save, new_save, 1)
+          view_source = view_source.replace(old_load, new_load, 1)
+          view_path.write_text(view_source)
           PY
 
       - name: Download FBNeo Android cores
