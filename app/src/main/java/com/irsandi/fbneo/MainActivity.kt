@@ -26,9 +26,7 @@ class MainActivity : AppCompatActivity() {
     private var retroView: GLRetroView? = null
 
     private val romPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            copyAndStartRom(uri)
-        }
+        if (uri != null) copyAndStartRom(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,14 +47,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = getString(com.irsandi.fbneo.R.string.app_name)
+            text = getString(R.string.app_name)
             textSize = 18f
             setTextColor(Color.WHITE)
         }
         header.addView(title, LinearLayout.LayoutParams(0, dp(48), 1f))
 
         val chooseButton = Button(this).apply {
-            text = getString(com.irsandi.fbneo.R.string.select_rom)
+            text = getString(R.string.select_rom)
             setOnClickListener { romPicker.launch(arrayOf("*/*")) }
         }
         header.addView(chooseButton, LinearLayout.LayoutParams(
@@ -66,7 +64,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(header)
 
         statusText = TextView(this).apply {
-            text = getString(com.irsandi.fbneo.R.string.waiting_rom)
+            text = getString(R.string.waiting_rom)
             textSize = 13f
             setTextColor(Color.LTGRAY)
             setPadding(dp(2), dp(4), dp(2), dp(6))
@@ -86,7 +84,6 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
-
         setContentView(root)
     }
 
@@ -137,14 +134,10 @@ class MainActivity : AppCompatActivity() {
             "START" to KeyEvent.KEYCODE_BUTTON_START
         )
         controls.addView(systemButtons, LinearLayout.LayoutParams(0, dp(100), 1f))
-
         return controls
     }
 
-    private fun addControlRow(
-        parent: LinearLayout,
-        vararg cells: Pair<String, Int>?
-    ) {
+    private fun addControlRow(parent: LinearLayout, vararg cells: Pair<String, Int>?) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -229,14 +222,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val systemDirectory = File(filesDir, "system").apply { mkdirs() }
-        val savesDirectory = File(filesDir, "saves").apply { mkdirs() }
+        val systemDir = File(filesDir, "system").apply { mkdirs() }
+        val savesDir = File(filesDir, "saves").apply { mkdirs() }
 
         val data = GLRetroViewData(this).apply {
             coreFilePath = coreFile.absolutePath
             gameFilePath = romFile.absolutePath
-            systemDirectory = systemDirectory.absolutePath
-            savesDirectory = savesDirectory.absolutePath
+            systemDirectory = systemDir.absolutePath
+            savesDirectory = savesDir.absolutePath
             shader = ShaderConfig.Default
             preferLowLatencyAudio = true
         }
