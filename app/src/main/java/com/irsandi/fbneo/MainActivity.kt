@@ -783,6 +783,50 @@ class MainActivity : AppCompatActivity() {
 
         content.addView(fullscreenCheck)
         content.addView(fillCheck)
+
+        content.addView(makeText("PENGATURAN KONTROL", 11f, Color.rgb(105, 190, 181), true).apply {
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        val controlSizeLabel = makeText("", 13f, Color.WHITE)
+        val controlSizeSeek = SeekBar(this).apply {
+            max = 50
+            progress = ((controlScale - 0.75f) * 100f).toInt().coerceIn(0, 50)
+        }
+        val controlOpacityLabel = makeText("", 13f, Color.WHITE)
+        val controlOpacitySeek = SeekBar(this).apply {
+            max = 65
+            progress = ((controlOpacity - 0.35f) * 100f).toInt().coerceIn(0, 65)
+        }
+        fun updateControlLabels() {
+            controlSizeLabel.text = "Ukuran tombol: " + (controlScale * 100f).toInt() + "%"
+            controlOpacityLabel.text = "Transparansi tombol: " + (controlOpacity * 100f).toInt() + "%"
+        }
+        updateControlLabels()
+        controlSizeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                controlScale = 0.75f + progress / 100f
+                updateControlLabels()
+                controlPreferences.edit().putFloat("scale", controlScale).apply()
+                applyControlAppearance()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        controlOpacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                controlOpacity = 0.35f + progress / 100f
+                updateControlLabels()
+                controlPreferences.edit().putFloat("opacity", controlOpacity).apply()
+                applyControlAppearance()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        content.addView(controlSizeLabel)
+        content.addView(controlSizeSeek)
+        content.addView(controlOpacityLabel)
+        content.addView(controlOpacitySeek)
+
         content.addView(makeText("PENGATURAN GAMBAR", 11f, Color.rgb(105, 190, 181), true).apply {
             setPadding(0, dp(12), 0, dp(4))
         })
