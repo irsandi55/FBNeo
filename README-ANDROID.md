@@ -10,8 +10,11 @@ libretro core through the LibretroDroid Android frontend.
 3. Run the workflow.
 4. Download the `FBNeo-Android-debug` artifact from the completed run.
 
-The workflow checks out the LibretroDroid frontend, downloads the Android FBNeo
-core for ARM64 and ARMv7, and builds a debug APK.
+The workflow checks out the LibretroDroid frontend, downloads the published Android
+FBNeo core for ARM64 and ARMv7, and builds a debug APK. The current first version
+uses those published core binaries; it does not yet compile the desktop C++ source
+in this repository into an Android core. Changes to the desktop emulator source
+will therefore not change the packaged core until a source-based Android build is added.
 
 ## Use
 
@@ -33,3 +36,5 @@ settings are not included yet.
 - LibretroDroid is a separate GPL-3.0-licensed project used as the Android
   frontend. Its source is fetched from the public repository during the build.
 - No copyrighted game ROMs are distributed by this project.
+- The FBNeo core binary is obtained from the Libretro Android buildbot; the app
+  frontend source is fetched from the public LibretroDroid repository.
