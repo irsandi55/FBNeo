@@ -193,7 +193,7 @@ jobs:
           view_source = view_source.replace(old_save, new_save, 1)
           view_source = view_source.replace(old_load, new_load, 1)
           view_path.write_text(view_source)
-          PY          PY
+          PY
 
       - name: Download FBNeo Android cores
         shell: bash
